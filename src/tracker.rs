@@ -1,0 +1,544 @@
+//! Turns Join / balance events into stored sessions and silver deltas.
+//!
+//! A new session starts on a login: first join, a different character, or after the connection
+//! was silent for `IDLE_GAP_SECS`. Map changes re-send Join and do NOT start a new session.
+
+use crate::db::Db;
+use crate::log;
+use crate::photon::{Message, Params};
+use crate::resources;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Event / operation codes of the current Albion client (from StatisticsAnalysisTool's enums).
+/// These can shift after a big game patch.
+pub const EVENT_UPDATE_MONEY: i64 = 81;
+pub const OP_JOIN: i64 = 2;
+/// Resource events (indexes of the game's event list): own harvest finished / loot picked up.
+pub const EVENT_HARVEST_FINISHED: i64 = 61;
+pub const EVENT_OTHER_GRABBED_LOOT: i64 = 278;
+pub const EVENT_DIED: i64 = 164;
+// Fishing (operation / event numbers from the reference tool's enum order)
+pub const OP_CHANGE_CLUSTER: i64 = 41;
+pub const OP_FISHING_START: i64 = 316;
+pub const OP_FISHING_CATCH: i64 = 319;
+pub const OP_FISHING_FINISH: i64 = 322;
+pub const OP_FISHING_CANCEL: i64 = 323;
+pub const EVENT_REWARD_GRANTED: i64 = 266;
+pub const EVENT_NEW_EQUIPMENT_ITEM: i64 = 30;
+pub const EVENT_NEW_SIMPLE_ITEM: i64 = 32;
+pub const EVENT_NEW_FURNITURE_ITEM: i64 = 33;
+
+static AUTO_GATHER: AtomicBool = AtomicBool::new(true);
+
+/// Switch for the automatic resource capture (Gathering tab).
+pub fn set_auto_gather(on: bool) {
+    AUTO_GATHER.store(on, Ordering::Relaxed);
+}
+const IDLE_GAP_SECS: i64 = 120;
+const UNKNOWN: &str = "Unknown";
+
+pub struct Tracker {
+    db: Db,
+    session: Option<i64>,
+    pub character: Option<String>,
+    pub balance: Option<i64>,
+    last_packet: i64,
+    /// Object id of our character in the game world (from the Join response); needed to tell our harvests from other players'.
+    pub user_object_id: Option<i64>,
+    seen_loot: HashSet<i64>,
+    first_seen: [bool; 2],
+    /// Id of the PvE run in progress.
+    pve: Option<i64>,
+    fish: Fishing,
+    /// Map id of the zone we are in now (from Join / ChangeCluster), e.g. "3004".
+    pub zone: Option<String>,
+    /// (kind, code) pairs already written to the log by the discovery log.
+    seen_codes: HashSet<(u8, i64)>,
+}
+
+/// State of the cast in progress.
+#[derive(Default)]
+struct Fishing {
+    rod: i64,
+    bite: bool,
+    success: Option<bool>,
+    recorded: bool,
+    rewards: Vec<(i64, i64)>,
+    seen: Vec<(i64, i64)>,
+}
+
+impl Tracker {
+    pub fn new(db: Db) -> Self {
+        let pve = db.active_pve().ok().flatten().map(|r| r.id);
+        Self { db, pve, fish: Fishing::default(), zone: None, seen_codes: HashSet::new(), session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// Current login session (if any), used to tag gathering entries.
+    pub fn session_id(&self) -> Option<i64> {
+        self.session
+    }
+
+    pub fn touch(&mut self, now: i64) {
+        self.last_packet = now;
+    }
+
+    /// Dispatches a decoded Photon message.
+    pub fn handle(&mut self, now: i64, msg: &Message) {
+        self.discover(msg);
+        match msg {
+            Message::Event { code, params } if *code == EVENT_UPDATE_MONEY => {
+                if let Some(s) = silver(params, 1) {
+                    self.on_balance(now, s);
+                }
+            }
+            Message::Response { code, params } if *code == OP_JOIN => {
+                self.user_object_id = params.get(&0).and_then(|v| v.as_i64());
+                if let Some(z) = params.get(&8).and_then(|v| v.as_str()) {
+                    self.zone = Some(z.to_string());
+                }
+                if let Some(s) = silver(params, 33) {
+                    let name = params.get(&2).and_then(|v| v.as_str());
+                    self.on_join(now, name, s);
+                }
+            }
+            Message::Response { code, params } if *code == OP_CHANGE_CLUSTER => {
+                if let Some(z) = params.get(&0).and_then(|v| v.as_str()) {
+                    log::info(format!("Zone: {z}"));
+                    self.zone = Some(z.to_string());
+                }
+            }
+            Message::Event { code, params } if *code == EVENT_HARVEST_FINISHED => self.on_harvest(now, params),
+            Message::Event { code, params } if *code == EVENT_OTHER_GRABBED_LOOT => self.on_loot(now, params),
+            Message::Event { code, params } if *code == EVENT_DIED => self.on_died(params),
+            Message::Request { code, params } if [OP_FISHING_START, OP_FISHING_CATCH, OP_FISHING_FINISH, OP_FISHING_CANCEL].contains(code) => self.on_fishing_op(now, *code, params),
+            Message::Event { code, params } if *code == EVENT_REWARD_GRANTED => self.on_reward(now, params),
+            Message::Event { code, params }
+                if [EVENT_NEW_SIMPLE_ITEM, EVENT_NEW_EQUIPMENT_ITEM, EVENT_NEW_FURNITURE_ITEM].contains(code)
+                && self.fish.bite => {
+                    let item = params.get(&1).and_then(|v| v.as_i64()).unwrap_or(-1);
+                    if item > 0 && item != self.fish.rod {
+                        self.fish.seen.push((item, params.get(&2).and_then(|v| v.as_i64()).unwrap_or(1).max(1)));
+                    }
+                }
+            _ => {}
+        }
+    }
+
+    /// Discovery log: the first time each request / event / response code is seen, one line with a short
+    /// look at its parameters. Lets us find the right codes when a game patch moves them.
+    fn discover(&mut self, msg: &Message) {
+        let (kind, name, code, params) = match msg {
+            Message::Request { code, params } => (0u8, "Request", *code, params),
+            Message::Response { code, params } => (1, "Response", *code, params),
+            Message::Event { code, params } => (2, "Event", *code, params),
+        };
+        if !self.seen_codes.insert((kind, code)) {
+            return;
+        }
+        let mut keys: Vec<_> = params.iter().collect();
+        keys.sort_by_key(|(k, _)| **k);
+        let mut s = String::new();
+        for (k, v) in keys {
+            let v = format!("{v:?}");
+            s.push_str(&format!("{k}={} ", if v.len() > 40 { &v[..40] } else { &v }));
+            if s.len() > 200 {
+                break;
+            }
+        }
+        log::info(format!("Seen {name} {code}: {s}"));
+    }
+
+    /// Fishing requests: start (param 2 = rod), catch (a fish bites), finish (param 1 = success), cancel (cast over).
+    fn on_fishing_op(&mut self, now: i64, code: i64, params: &Params) {
+        match code {
+            OP_FISHING_START => {
+                self.fish_flush(now);
+                self.fish = Fishing { rod: params.get(&2).and_then(|v| v.as_i64()).unwrap_or(0), ..Fishing::default() };
+            }
+            OP_FISHING_CATCH => {
+                self.fish.bite = true;
+                self.fish.success = None;
+                self.fish.recorded = false;
+                self.fish.rewards.clear();
+                self.fish.seen.clear();
+            }
+            OP_FISHING_FINISH => {
+                let ok = matches!(params.get(&1), Some(crate::photon::Value::Bool(true)));
+                if self.fish.bite {
+                    self.fish.success = Some(ok);
+                    if ok {
+                        self.fish_record(now);
+                    } else {
+                        let _ = self.db.add_fish(now, crate::db::FISH_LOST, 1);
+                        log::info("Fishing: the fish got away");
+                        self.fish.bite = false;
+                    }
+                }
+            }
+            _ => self.fish_flush(now), // cancel: the cast is over
+        }
+    }
+
+    fn on_reward(&mut self, now: i64, params: &Params) {
+        if !self.fish.bite {
+            return;
+        }
+        let item = params.get(&1).and_then(|v| v.as_i64()).unwrap_or(-1);
+        let qty = params.get(&3).and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+        if item > 0 {
+            self.fish.rewards.push((item, qty));
+            self.fish_record(now);
+        }
+    }
+
+    /// Saves the confirmed catch once the cast is known to have succeeded.
+    fn fish_record(&mut self, now: i64) {
+        if self.fish.success != Some(true) || self.fish.rewards.is_empty() {
+            return;
+        }
+        for (item, qty) in std::mem::take(&mut self.fish.rewards) {
+            match self.db.add_fish(now, item, qty) {
+                Ok(()) => log::info(format!("Fishing: caught {qty} x item #{item}")),
+                Err(e) => log::error(format!("Fishing save failed: {e}")),
+            }
+            self.fish.recorded = true;
+        }
+    }
+
+    /// End of a cast: if no reward event was seen, fall back to the items that appeared during the catch.
+    fn fish_flush(&mut self, now: i64) {
+        self.fish_record(now);
+        if self.fish.bite && self.fish.success == Some(true) && !self.fish.recorded {
+            self.fish.rewards = std::mem::take(&mut self.fish.seen);
+            self.fish_record(now);
+        }
+        self.fish.bite = false;
+    }
+
+    fn add_resource(&mut self, now: i64, item: i64, qty: i64, source: &str) -> bool {
+        let Some(r) = resources::lookup(item) else { return false };
+        if qty <= 0 {
+            return false;
+        }
+        match self.db.add_gather_auto(self.session, now, r.key, r.tier, r.enchant, qty) {
+            Ok(()) => log::info(format!("Auto gathered ({source}): {qty} x {} T{}.{}", r.key, r.tier, r.enchant)),
+            Err(e) => log::error(format!("Auto gather save failed: {e}")),
+        }
+        true
+    }
+
+    /// Counts an item for the running PvE run (if any).
+    fn pve_add(&mut self, item: i64, qty: i64) {
+        if let Some(run) = self.pve
+            && qty > 0 {
+                let _ = self.db.add_pve_item(run, item, qty);
+            }
+    }
+
+    /// Own harvest finished: params 0 user object id, 4 item index, 5/6/7 standard / collector / premium amount.
+    fn on_harvest(&mut self, now: i64, params: &Params) {
+        let uid = params.get(&0).and_then(|v| v.as_i64());
+        if !self.first_seen[0] {
+            // proves that the event number matches the running game version
+            self.first_seen[0] = true;
+            log::info(format!("First harvest event seen (code {EVENT_HARVEST_FINISHED}): user {uid:?}, item {:?}, own id {:?}", params.get(&4), self.user_object_id));
+        }
+        if uid.is_none() || uid != self.user_object_id {
+            return; // another player's harvest, or our own id is not known yet
+        }
+        let Some(item) = params.get(&4).and_then(|v| v.as_i64()) else { return };
+        let qty: i64 = [5u8, 6, 7].iter().filter_map(|k| params.get(k).and_then(|v| v.as_i64())).sum();
+        self.pve_add(item, qty);
+        if AUTO_GATHER.load(Ordering::Relaxed) {
+            self.add_resource(now, item, qty, "harvest");
+        }
+    }
+
+    /// Loot picked up by someone: params 2 looter name, 3 silver flag, 4 item index, 5 quantity. Only our own loot counts.
+    fn on_loot(&mut self, now: i64, params: &Params) {
+        let looter = params.get(&2).and_then(|v| v.as_str());
+        if !self.first_seen[1] {
+            self.first_seen[1] = true;
+            log::info(format!("First loot event seen (code {EVENT_OTHER_GRABBED_LOOT}): looter {looter:?}, item {:?}, own name {:?}", params.get(&4), self.character));
+        }
+        if looter.is_none() || looter != self.character.as_deref() {
+            return;
+        }
+        let qty = params.get(&5).and_then(|v| v.as_i64());
+        if params.get(&3) == Some(&crate::photon::Value::Bool(true)) {
+            // silver loot: only the PvE run counts it (the silver log has its own tracking)
+            if let Some(q) = qty {
+                self.pve_add(crate::db::PVE_SILVER, q / 10_000);
+            }
+            return;
+        }
+        let (Some(item), Some(qty)) = (params.get(&4).and_then(|v| v.as_i64()), qty) else { return };
+        self.pve_add(item, qty);
+        if !AUTO_GATHER.load(Ordering::Relaxed) {
+            return;
+        }
+        if !self.add_resource(now, item, qty, "loot") && self.seen_loot.insert(item) {
+            // helps to find out what an unexpected item is (look the number up in the game's item list)
+            log::info(format!("Loot item #{item} x{qty} is not a raw resource (ignored)"));
+        }
+    }
+
+    /// Our character died: remember it on the running PvE run so the UI can ask for the loss.
+    fn on_died(&mut self, params: &Params) {
+        let name = params.get(&2).and_then(|v| v.as_str());
+        if name.is_none() || name != self.character.as_deref() {
+            return;
+        }
+        if let Some(run) = self.pve {
+            let _ = self.db.mark_pve_died(run);
+            log::info("Character died during a PvE run");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pve_active(&self) -> Option<i64> {
+        self.pve
+    }
+
+    pub fn start_pve(&mut self, name: &str, now: i64) -> Option<i64> {
+        if self.pve.is_some() {
+            return self.pve;
+        }
+        let character = self.character.clone().unwrap_or_default();
+        self.pve = self.db.start_pve(name.trim(), &character, now).ok();
+        log::info(format!("PvE run started: '{}'", name.trim()));
+        self.pve
+    }
+
+    /// Ends the active run, freezing the given prices (item index -> unit price). Returns the total value.
+    pub fn stop_pve(&mut self, now: i64, prices: &std::collections::HashMap<i64, i64>) -> Option<i64> {
+        let run = self.pve.take()?;
+        let total = self.db.stop_pve(run, now, prices).ok();
+        log::info(format!("PvE run stopped, estimated value {total:?}"));
+        total
+    }
+
+    pub fn on_join(&mut self, now: i64, name: Option<&str>, silver: i64) {
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or(UNKNOWN);
+        let stale = now - self.last_packet > IDLE_GAP_SECS;
+        let same_login = self.session.is_some()
+            && !stale
+            && (self.character.as_deref() == Some(name) || self.character.as_deref() == Some(UNKNOWN));
+
+        if same_login {
+            if self.character.as_deref() == Some(UNKNOWN) {
+                let _ = self.db.rename_session(self.session.unwrap(), name);
+            }
+        } else {
+            if let Some(id) = self.session {
+                let _ = self.db.end_session(id, if self.last_packet > 0 { self.last_packet } else { now });
+            }
+            self.session = self.db.start_session(name, now).ok();
+            self.balance = None; // new login: balance is only a baseline
+        }
+        log::info(format!("Join: character '{name}', silver {silver}, {}", if same_login { "same login (map change)" } else { "new session" }));
+        self.character = Some(name.to_string());
+        self.apply(now, silver);
+    }
+
+    pub fn on_balance(&mut self, now: i64, silver: i64) {
+        if self.session.is_none() {
+            // App started after the game login: no Join seen, create a session lazily.
+            self.character = Some(UNKNOWN.to_string());
+            self.session = self.db.start_session(UNKNOWN, now).ok();
+        }
+        self.apply(now, silver);
+    }
+
+    fn apply(&mut self, now: i64, silver: i64) {
+        if let (Some(prev), Some(id)) = (self.balance, self.session)
+            && prev != silver {
+                log::info(format!("Silver {:+} -> balance {}", silver - prev, silver));
+                let _ = self.db.add_change(id, now, silver - prev, silver);
+                crate::tray::large_change(silver - prev, silver);
+            }
+        self.balance = Some(silver);
+    }
+}
+
+/// Silver values are sent as fixed point (x10000).
+fn silver(params: &Params, key: u8) -> Option<i64> {
+    params.get(&key)?.as_i64().map(|v| v / 10_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    fn tracker() -> Tracker {
+        Tracker::new(Db::memory().unwrap())
+    }
+
+    fn today() -> chrono::NaiveDate {
+        Local::now().date_naive()
+    }
+
+    #[test]
+    fn counts_gained_and_spent() {
+        let mut t = tracker();
+        let now = Local::now().timestamp();
+        t.touch(now);
+        t.on_join(now, Some("Bob"), 1_000);
+        t.on_balance(now + 1, 1_500); // +500
+        t.on_balance(now + 2, 1_200); // -300
+        t.on_balance(now + 3, 1_200); // no change
+        assert_eq!(t.db().day_totals(today()).unwrap(), (500, 300));
+        assert_eq!(t.balance, Some(1_200));
+    }
+
+    #[test]
+    fn map_change_keeps_session_and_new_login_starts_one() {
+        let mut t = tracker();
+        let now = Local::now().timestamp();
+        t.touch(now);
+        t.on_join(now, Some("Bob"), 1_000);
+        t.touch(now + 10);
+        t.on_join(now + 10, Some("Bob"), 1_000); // map change
+        assert_eq!(t.db().day_sessions(today()).unwrap().len(), 1);
+
+        t.touch(now + 20);
+        t.on_join(now + 20, Some("Alice"), 50); // different character => new session, no fake delta
+        let s = t.db().day_sessions(today()).unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(t.db().day_totals(today()).unwrap(), (0, 0));
+
+        // game restart: long silence then same character joins => new session
+        t.touch(now + 30);
+        t.on_join(now + 30 + IDLE_GAP_SECS + 5, Some("Alice"), 80);
+        assert_eq!(t.db().day_sessions(today()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn today_only() {
+        let mut t = tracker();
+        let yesterday = Local::now().timestamp() - 2 * 86_400;
+        t.touch(yesterday);
+        t.on_join(yesterday, Some("Bob"), 100);
+        t.on_balance(yesterday + 1, 900);
+        assert_eq!(t.db().day_totals(today()).unwrap(), (0, 0));
+        let y = Local.timestamp_opt(yesterday, 0).unwrap().date_naive();
+        assert_eq!(t.db().day_totals(y).unwrap(), (800, 0));
+    }
+
+    fn msg_event(code: i64, kv: Vec<(u8, crate::photon::Value)>) -> Message {
+        Message::Event { code, params: kv.into_iter().collect() }
+    }
+
+    #[test]
+    fn auto_gathers_only_own_resources() {
+        use crate::photon::Value::{Bool, Int, Str};
+        let mut t = tracker();
+        let now = Local::now().timestamp();
+        t.touch(now);
+        let join = Message::Response { code: OP_JOIN, params: [(0u8, Int(555)), (2, Str("Bob".into())), (33, Int(10_000_000))].into_iter().collect() };
+        t.handle(now, &join);
+        assert_eq!(t.user_object_id, Some(555));
+        // own harvest: 3 standard + 1 bonus of T4_WOOD (index 950)
+        t.handle(now, &msg_event(EVENT_HARVEST_FINISHED, vec![(0, Int(555)), (4, Int(950)), (5, Int(3)), (6, Int(1)), (7, Int(0))]));
+        // someone else's harvest is ignored
+        t.handle(now, &msg_event(EVENT_HARVEST_FINISHED, vec![(0, Int(999)), (4, Int(950)), (5, Int(9))]));
+        // own loot of the same item stacks into the same row; other looter and silver loot are ignored
+        t.handle(now + 5, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(950)), (5, Int(2))]));
+        t.handle(now + 5, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Eve".into())), (4, Int(950)), (5, Int(7))]));
+        t.handle(now + 5, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (3, Bool(true)), (5, Int(5000))]));
+        t.handle(now + 5, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(1)), (5, Int(1))])); // not a resource
+        let rows = t.db().day_gathers(today()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].resource.as_str(), rows[0].tier, rows[0].quantity), ("wood", 4, 6));
+        // silver untouched
+        assert_eq!(t.db().day_totals(today()).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn pve_run_counts_loot_value_and_death() {
+        use crate::photon::Value::{Bool, Int, Str};
+        let mut t = tracker();
+        let now = Local::now().timestamp();
+        t.touch(now);
+        t.handle(now, &Message::Response { code: OP_JOIN, params: [(0u8, Int(7)), (2, Str("Bob".into())), (33, Int(10_000_000))].into_iter().collect() });
+        // loot before the run starts is not counted
+        t.handle(now, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(950)), (5, Int(1))]));
+        let run = t.start_pve("XP farming", now).unwrap();
+        t.handle(now + 1, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(950)), (5, Int(4))]));
+        t.handle(now + 2, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(950)), (5, Int(6))]));
+        t.handle(now + 2, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Eve".into())), (4, Int(950)), (5, Int(50))]));
+        t.handle(now + 3, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (3, Bool(true)), (5, Int(1_550_000))])); // 155 silver
+        t.handle(now + 4, &msg_event(EVENT_HARVEST_FINISHED, vec![(0, Int(7)), (4, Int(951)), (5, Int(2))]));
+        t.handle(now + 5, &msg_event(EVENT_DIED, vec![(2, Str("Bob".into()))]));
+        let items = t.db().pve_items(run).unwrap();
+        assert_eq!(items, vec![(0, 155, None), (950, 10, None), (951, 2, None)]);
+        assert!(t.db().pve_run(run).unwrap().unwrap().died);
+        let prices: std::collections::HashMap<i64, i64> = [(950, 100), (951, 300)].into_iter().collect();
+        let total = t.stop_pve(now + 10, &prices).unwrap();
+        assert_eq!(total, 155 + 10 * 100 + 2 * 300);
+        assert!(t.pve_active().is_none());
+        let done = t.db().finished_pve(10).unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].total, Some(total));
+        // later price changes do not touch the saved run
+        assert_eq!(t.db().pve_items(run).unwrap()[1], (950, 10, Some(100)));
+    }
+
+    #[test]
+    fn fishing_records_catch_and_lost_fish() {
+        use crate::photon::Value::*;
+        let mut t = tracker();
+        let now = chrono::Local::now().timestamp();
+        let req = |code: i64, kv: Vec<(u8, crate::photon::Value)>| Message::Request { code, params: kv.into_iter().collect() };
+        t.handle(now, &req(OP_FISHING_START, vec![(0, Int(1)), (2, Int(777))]));
+        t.handle(now, &req(OP_FISHING_CATCH, vec![(0, Int(5))]));
+        t.handle(now, &req(318, vec![(2, Bool(true))]));
+        t.handle(now, &req(320, vec![]));
+        t.handle(now, &req(321, vec![]));
+        t.handle(now, &msg_event(EVENT_REWARD_GRANTED, vec![(1, Int(950)), (3, Int(2))]));
+        t.handle(now, &req(OP_FISHING_FINISH, vec![(1, Bool(true))]));
+        t.handle(now, &req(OP_FISHING_CANCEL, vec![]));
+        // second cast: the fish escapes
+        t.handle(now + 5, &req(OP_FISHING_START, vec![(0, Int(2)), (2, Int(777))]));
+        t.handle(now + 6, &req(OP_FISHING_CATCH, vec![(0, Int(6))]));
+        t.handle(now + 7, &req(OP_FISHING_FINISH, vec![(1, Bool(false))]));
+        // third cast: no reward event, only an item that appeared (fallback)
+        t.handle(now + 9, &req(OP_FISHING_START, vec![(0, Int(3)), (2, Int(777))]));
+        t.handle(now + 10, &req(OP_FISHING_CATCH, vec![(0, Int(7))]));
+        t.handle(now + 10, &msg_event(EVENT_NEW_SIMPLE_ITEM, vec![(0, Int(99)), (1, Int(951)), (2, Int(1))]));
+        t.handle(now + 11, &req(OP_FISHING_FINISH, vec![(1, Bool(true))]));
+        t.handle(now + 11, &req(OP_FISHING_CANCEL, vec![]));
+        let day = chrono::Local::now().date_naive();
+        let mut fish = t.db().day_fish(day).unwrap();
+        fish.sort();
+        assert_eq!(fish, vec![(950, 2), (951, 1)]);
+        assert_eq!(t.db().day_fish_lost(day).unwrap(), 1);
+    }
+
+    #[test]
+    fn zone_follows_join_and_change_cluster() {
+        use crate::photon::Value::*;
+        let mut t = tracker();
+        let now = chrono::Local::now().timestamp();
+        assert_eq!(t.zone, None);
+        t.handle(now, &Message::Response { code: OP_JOIN, params: [(0u8, Int(1)), (2, Str("Bob".into())), (8, Str("3004".into())), (33, Int(10_000_000))].into_iter().collect() });
+        assert_eq!(t.zone.as_deref(), Some("3004"));
+        t.handle(now + 1, &Message::Response { code: OP_CHANGE_CLUSTER, params: [(0u8, Str("3206".into()))].into_iter().collect() });
+        assert_eq!(t.zone.as_deref(), Some("3206"));
+    }
+
+    #[test]
+    fn lazy_session_when_join_missed() {
+        let mut t = tracker();
+        let now = Local::now().timestamp();
+        t.on_balance(now, 100); // baseline only
+        t.on_balance(now + 1, 70);
+        assert_eq!(t.db().day_totals(today()).unwrap(), (0, 30));
+    }
+}

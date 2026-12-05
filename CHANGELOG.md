@@ -1,0 +1,99 @@
+# Changes log
+
+## 0.18.0 - 2026-12-05
+- New start-up splash screen: a small card with the logo, a bouncing mascot with orbiting coins, an animated progress bar with loading messages, and the version. It fills in about 3 seconds, fades out and turns into the main window (at your saved size and position). A click or Esc skips it.
+- No splash when the program starts minimized to the tray (for example with Windows).
+
+## 0.17.0 - 2026-12-05
+- Fishing: with the Fishing tab open, a small always-on-top window appears in the top right corner (drag it where you like). It shows today's fish caught and fish that got away, and the latest 6 catches with time, fish name, amount and price. It closes when you leave the tab; a checkbox on the tab switches it off.
+
+## 0.16.4 - 2026-12-05
+- Fishing: a big "Fish caught today" counter, and a new "Fishing by day" table (last 30 days) with the number of fish caught, fish that got away and the estimated value for each day, so you can see tomorrow how many fish you caught today.
+
+## 0.16.3 - 2026-12-05
+- Fishing: market prices are now looked up automatically for every new kind of fish (needs internet), so the price and value columns fill in without pressing a button. A price you set by hand is never overwritten.
+
+## 0.16.2 - 2026-12-05
+- Fishing fix: the catch was lost because the game's in-between fishing messages were treated as the end of the cast. Fish are now recorded on the Fishing tab.
+
+## 0.16.1 - 2026-12-05
+- Diagnostics for fishing: the log now notes the first time each game message type is seen ("Seen Request 316: ..."). This helps find the right fishing messages if the game changed.
+
+## 0.16.0 - 2026-12-05
+- RoutePlan now guides you while you play. With the RoutePlan tab open, a small always-on-top window appears in the top right corner of the screen (you can drag it).
+- It shows the exit direction to take next (for example SE) with an arrow, the next zone and the direction after it. When you enter the next zone of the route, it moves on to the next step by itself.
+- If you go the wrong way, the small window turns red with "WRONG WAY!", plays a warning sound and shows a new route from the zone you are in.
+- The program knows your current zone from the game traffic (the same passive reading as the silver tracking). The tab shows the current zone and has a "Start from my current zone" button.
+- The small window can be switched off with a checkbox. It does not control the game: you still move the character yourself. Use the game in windowed or borderless mode so the small window stays visible.
+
+## 0.15.0 - 2026-12-05
+- New RoutePlan tab: pick the start and the destination (the royal cities and Brecilien as quick buttons, or search any open-world zone).
+- The route is written out zone by zone with the exit direction, e.g. "Lymhurst -> (exit SW) -> Ferndell -> ...", split into stages at every royal city on the way. A button copies the text.
+- Each zone shows its colour (blue, yellow, red, black). Three modes: safest, shortest, and "no red / black". A warning shows when the route crosses red or black zones.
+- Planning only: the program never moves your character, you walk the route yourself.
+- Zone map, connections and exit directions come from your game files (open world only, no Roads of Avalon or dungeons).
+
+## 0.14.0 - 2026-12-05
+- New Fishing tab. Just fish: every catch is recorded automatically with the fish name, amount and estimated price.
+- Shows today's caught fish, fish that got away, the total value of the catch, and the day's silver balance (+ gained, - spent).
+- Prices work as in the PvE tab: "Update prices" (optional, internet) or click a price to set your own.
+- The silver tracking is not touched.
+
+## 0.13.0 - 2026-12-05
+- New PvE tab for dungeons, XP farming, the Mists of Avalon and similar runs.
+- Press Start and give the run a name. Everything you pick up (items, resources, silver) is counted automatically until you press Stop and save.
+- Estimated value of the loot: prices come from the market data (button "Update prices", optional, uses the internet) and you can correct any price by hand; your prices are remembered.
+- If you get ganked: "I got ganked" lets you log the lost loot (defaults to the whole run's loot) and the lost gear. The program also notices when your character dies and reminds you.
+- Finished runs are saved with frozen prices: duration, value, losses, net result and result per hour. You can open the details or delete a run.
+- Item names are shown in English or Russian.
+- A run that was not stopped continues after restarting the program.
+
+## 0.12.1 - 2026-12-05
+- Fixed: the About window was too small, the Close button was cut off. It is now larger, resizable and scrolls; Close stays visible.
+- About window now lists the requirements and what to do before the first run.
+- The program no longer needs the Microsoft Visual C++ Redistributable: nothing has to be installed on a clean Windows.
+
+## 0.12.0 - 2026-12-05
+- Automatic resource capture: hides, fiber, ore, wood and stone that you harvest or loot are added to the Gathering tab by themselves (marked "auto"). Switch on the Gathering tab.
+- Only your own harvests and loot are counted. Several pickups of the same resource in a short time become one row.
+- Manual entry still works. Silver tracking is not changed.
+- The first time an unknown loot item appears, its number is written once to the log (helps to find out what else drops from animals).
+
+## 0.11.3 - 2026-12-05
+- Fixed log spam: "Game server detected" was written for every packet (thousands of lines) because the game uses two server addresses at once. Now it is logged once per region, and old spam lines are collapsed in the log panel.
+
+## 0.11.2 - 2026-12-05
+- Fixed: the launcher crashed right after pressing Launch (it must start in its own folder). Now it starts correctly, so the button stays inactive while it runs.
+
+## 0.11.1 - 2026-12-05
+- Launch button also stays inactive while the BattlEye starter (Albion-Online_BE.exe) is running, so there is no gap between launcher and game.
+
+## 0.11.0 - 2026-12-05
+- Only one copy of the program can run. Starting it again brings the running window to the front.
+- New "Launch Albion Online" button in the header. It starts AlbionLauncher.exe (without Administrator rights).
+- The button is inactive when the path is not set or wrong, or when the launcher or the game is already running.
+- New Game section in Settings: edit the path to AlbionLauncher.exe or press Browse (opens the launcher folder and shows only AlbionLauncher.exe).
+
+## 0.10.0 - 2026-12-04
+- Renamed the program to **Albion Gobbler** (was Silver Gobbler). Your data and settings are kept.
+- New Help menu: Changes log and About windows.
+- About window with description, developer and version.
+- Windows-style date and time in the bottom bar (uses your Windows regional format).
+- First start uses the Windows display language (Russian, Latvian or English); your own choice is remembered.
+- New Gathering tab: log hides, fiber, ore, wood and stone by tier, enchant and quantity, kept apart from the silver log. Own export.
+- Remembers window size and position; "Reset window size" in the Window menu and Settings.
+- Window menu: Always on top, Minimize to tray, Start with Windows.
+- System tray icon with Show / Exit menu.
+- Alerts for large silver changes: banner, sound and Windows notification, with your own threshold.
+- Start with Windows uses a Task Scheduler task, so it can start as Administrator.
+
+## 0.9 and earlier - development builds
+- Data export to CSV, JSON, XML and Excel (.xlsx).
+- Resizable blocks (log panel, sessions list, changes list), saved in settings.ini.
+- Log lines from the log file shown at the bottom of the window.
+- Menu bar with Languages (English, Russian, Latvian) and Themes (Dark, Light, 5 accent colors).
+- Transparency (opacity) and text size settings.
+- Settings stored in an INI file.
+- Corner badge with player name and game server.
+- Per-login sessions stored in SQLite; the main screen shows today only; 30-day history.
+- Passive capture of Albion Online network traffic (needs Administrator, no login or password).

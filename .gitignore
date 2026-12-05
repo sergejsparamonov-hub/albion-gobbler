@@ -1,0 +1,4 @@
+/target
+/target-new
+*.old*.exe
+*.pdb

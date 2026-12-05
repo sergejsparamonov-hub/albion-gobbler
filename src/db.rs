@@ -1,0 +1,512 @@
+//! SQLite storage: one row per login session, one row per silver change.
+
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::Path;
+
+pub struct SessionRow {
+    pub character: String,
+    pub start: DateTime<Local>,
+    pub gained: i64,
+    pub spent: i64,
+}
+
+pub struct ChangeRow {
+    pub time: DateTime<Local>,
+    pub delta: i64,
+    pub balance_after: i64,
+}
+
+/// Note text of entries recorded automatically from the game traffic.
+pub const AUTO_NOTE: &str = "auto";
+
+pub struct GatherRow {
+    pub id: i64,
+    pub time: DateTime<Local>,
+    pub character: String,
+    pub resource: String,
+    pub tier: i64,
+    pub enchant: i64,
+    pub quantity: i64,
+    pub note: String,
+}
+
+/// Item index used for silver picked up during a run (real item indexes start at 1).
+pub const FISH_LOST: i64 = -1;
+pub const PVE_SILVER: i64 = 0;
+
+pub struct PveRunRow {
+    pub id: i64,
+    pub name: String,
+    #[allow(dead_code)] // stored with the run for later use (shown nowhere yet)
+    pub character: String,
+    pub start_ts: i64,
+    pub end_ts: Option<i64>,
+    pub loss_gear: i64,
+    pub loss_loot: i64,
+    pub died: bool,
+    pub note: String,
+    pub total: Option<i64>,
+}
+
+fn run_row(r: &rusqlite::Row) -> rusqlite::Result<PveRunRow> {
+    Ok(PveRunRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        character: r.get(2)?,
+        start_ts: r.get(3)?,
+        end_ts: r.get(4)?,
+        loss_gear: r.get(5)?,
+        loss_loot: r.get(6)?,
+        died: r.get::<_, i64>(7)? != 0,
+        note: r.get(8)?,
+        total: r.get(9)?,
+    })
+}
+
+const RUN_COLS: &str = "Id,Name,Character,StartTs,EndTs,LossGear,LossLoot,Died,Note,TotalValue";
+
+pub struct Db {
+    conn: Connection,
+}
+
+fn day_range(day: NaiveDate) -> (i64, i64) {
+    let start = Local
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .unwrap_or_else(Local::now);
+    let end = start + Duration::days(1);
+    (start.timestamp(), end.timestamp())
+}
+
+fn local(ts: i64) -> DateTime<Local> {
+    DateTime::<Utc>::from_timestamp(ts, 0).unwrap_or_default().with_timezone(&Local)
+}
+
+impl Db {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    pub fn memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS Session(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               Character TEXT NOT NULL,
+               StartTs INTEGER NOT NULL,
+               EndTs INTEGER NULL);
+             CREATE TABLE IF NOT EXISTS SilverChange(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               SessionId INTEGER NOT NULL REFERENCES Session(Id),
+               Ts INTEGER NOT NULL,
+               Delta INTEGER NOT NULL,
+               BalanceAfter INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS IX_Change_Ts ON SilverChange(Ts);
+             CREATE TABLE IF NOT EXISTS GatherLog(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               SessionId INTEGER NULL REFERENCES Session(Id),
+               Ts INTEGER NOT NULL,
+               Resource TEXT NOT NULL,
+               Tier INTEGER NOT NULL,
+               Enchant INTEGER NOT NULL,
+               Quantity INTEGER NOT NULL,
+               Note TEXT NOT NULL DEFAULT '');
+             CREATE INDEX IF NOT EXISTS IX_Gather_Ts ON GatherLog(Ts);
+             CREATE TABLE IF NOT EXISTS PveRun(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               Name TEXT NOT NULL,
+               Character TEXT NOT NULL DEFAULT '',
+               StartTs INTEGER NOT NULL,
+               EndTs INTEGER NULL,
+               LossGear INTEGER NOT NULL DEFAULT 0,
+               LossLoot INTEGER NOT NULL DEFAULT 0,
+               Died INTEGER NOT NULL DEFAULT 0,
+               Note TEXT NOT NULL DEFAULT '',
+               TotalValue INTEGER NULL);
+             CREATE TABLE IF NOT EXISTS PveItem(
+               RunId INTEGER NOT NULL REFERENCES PveRun(Id),
+               ItemIndex INTEGER NOT NULL,
+               Quantity INTEGER NOT NULL,
+               UnitPrice INTEGER NULL,
+               PRIMARY KEY(RunId, ItemIndex));
+             CREATE TABLE IF NOT EXISTS FishCatch(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               Ts INTEGER NOT NULL,
+               ItemIndex INTEGER NOT NULL,
+               Quantity INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS IX_Fish_Ts ON FishCatch(Ts);
+             CREATE TABLE IF NOT EXISTS ItemPrice(
+               UniqueName TEXT PRIMARY KEY,
+               Price INTEGER NOT NULL,
+               Manual INTEGER NOT NULL DEFAULT 0,
+               Ts INTEGER NOT NULL);",
+        )?;
+        Ok(Self { conn })
+    }
+
+    pub fn start_session(&self, character: &str, ts: i64) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO Session(Character,StartTs) VALUES(?1,?2)", params![character, ts])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_session(&self, id: i64, character: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE Session SET Character=?1 WHERE Id=?2", params![character, id])?;
+        Ok(())
+    }
+
+    pub fn end_session(&self, id: i64, ts: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE Session SET EndTs=?1 WHERE Id=?2", params![ts, id])?;
+        Ok(())
+    }
+
+    pub fn add_change(&self, session: i64, ts: i64, delta: i64, balance_after: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO SilverChange(SessionId,Ts,Delta,BalanceAfter) VALUES(?1,?2,?3,?4)",
+            params![session, ts, delta, balance_after],
+        )?;
+        Ok(())
+    }
+
+    /// (gained, spent) for a local calendar day; spent is a positive number.
+    pub fn day_totals(&self, day: NaiveDate) -> rusqlite::Result<(i64, i64)> {
+        let (a, b) = day_range(day);
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN Delta>0 THEN Delta END),0),
+                    COALESCE(SUM(CASE WHEN Delta<0 THEN -Delta END),0)
+             FROM SilverChange WHERE Ts>=?1 AND Ts<?2",
+            params![a, b],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    pub fn day_sessions(&self, day: NaiveDate) -> rusqlite::Result<Vec<SessionRow>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare(
+            "SELECT s.Character, s.StartTs,
+               COALESCE(SUM(CASE WHEN c.Delta>0 AND c.Ts>=?1 AND c.Ts<?2 THEN c.Delta END),0),
+               COALESCE(SUM(CASE WHEN c.Delta<0 AND c.Ts>=?1 AND c.Ts<?2 THEN -c.Delta END),0)
+             FROM Session s LEFT JOIN SilverChange c ON c.SessionId=s.Id
+             WHERE (s.StartTs>=?1 AND s.StartTs<?2) OR EXISTS
+               (SELECT 1 FROM SilverChange x WHERE x.SessionId=s.Id AND x.Ts>=?1 AND x.Ts<?2)
+             GROUP BY s.Id ORDER BY s.StartTs DESC",
+        )?;
+        let rows = st.query_map(params![a, b], |r| {
+            Ok(SessionRow { character: r.get(0)?, start: local(r.get(1)?), gained: r.get(2)?, spent: r.get(3)? })
+        })?;
+        rows.collect()
+    }
+
+    pub fn recent_changes(&self, day: NaiveDate, limit: i64) -> rusqlite::Result<Vec<ChangeRow>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare(
+            "SELECT Ts,Delta,BalanceAfter FROM SilverChange WHERE Ts>=?1 AND Ts<?2 ORDER BY Id DESC LIMIT ?3",
+        )?;
+        let rows = st.query_map(params![a, b, limit], |r| {
+            Ok(ChangeRow { time: local(r.get(0)?), delta: r.get(1)?, balance_after: r.get(2)? })
+        })?;
+        rows.collect()
+    }
+
+    /// (day, gained, spent) for the last `days` days, oldest first, ending today.
+    pub fn last_days(&self, days: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64)>> {
+        let today = Local::now().date_naive();
+        (0..days)
+            .rev()
+            .map(|i| {
+                let d = today - Duration::days(i);
+                self.day_totals(d).map(|(g, s)| (d, g, s))
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_gather(&self, session: Option<i64>, ts: i64, resource: &str, tier: i64, enchant: i64, quantity: i64, note: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO GatherLog(SessionId,Ts,Resource,Tier,Enchant,Quantity,Note) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![session, ts, resource, tier, enchant, quantity, note],
+        )?;
+        Ok(())
+    }
+
+    /// Entry written by the automatic capture. Stacks with a recent auto entry of the same kind
+    /// (same session, resource, tier, enchant within 90 s) so one loot run is one row.
+    pub fn add_gather_auto(&self, session: Option<i64>, ts: i64, resource: &str, tier: i64, enchant: i64, quantity: i64) -> rusqlite::Result<()> {
+        let recent: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT Id FROM GatherLog WHERE Note=?6 AND Resource=?1 AND Tier=?2 AND Enchant=?3
+                   AND IFNULL(SessionId,0)=IFNULL(?4,0) AND Ts>=?5 ORDER BY Id DESC LIMIT 1",
+                params![resource, tier, enchant, session, ts - 90, AUTO_NOTE],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match recent {
+            Some(id) => {
+                self.conn.execute("UPDATE GatherLog SET Quantity=Quantity+?1, Ts=?2 WHERE Id=?3", params![quantity, ts, id])?;
+                Ok(())
+            }
+            None => self.add_gather(session, ts, resource, tier, enchant, quantity, AUTO_NOTE),
+        }
+    }
+
+    pub fn delete_gather(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM GatherLog WHERE Id=?1", params![id])?;
+        Ok(())
+    }
+
+    /// Entries of a day, newest first.
+    pub fn day_gathers(&self, day: NaiveDate) -> rusqlite::Result<Vec<GatherRow>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare(
+            "SELECT g.Id,g.Ts,COALESCE(s.Character,''),g.Resource,g.Tier,g.Enchant,g.Quantity,g.Note
+             FROM GatherLog g LEFT JOIN Session s ON s.Id=g.SessionId
+             WHERE g.Ts>=?1 AND g.Ts<?2 ORDER BY g.Id DESC",
+        )?;
+        let rows = st.query_map(params![a, b], |r| {
+            Ok(GatherRow { id: r.get(0)?, time: local(r.get(1)?), character: r.get(2)?, resource: r.get(3)?, tier: r.get(4)?, enchant: r.get(5)?, quantity: r.get(6)?, note: r.get(7)? })
+        })?;
+        rows.collect()
+    }
+
+    /// (resource, tier, enchant, total quantity) for a day.
+    pub fn day_gather_totals(&self, day: NaiveDate) -> rusqlite::Result<Vec<(String, i64, i64, i64)>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare(
+            "SELECT Resource,Tier,Enchant,SUM(Quantity) FROM GatherLog WHERE Ts>=?1 AND Ts<?2
+             GROUP BY Resource,Tier,Enchant ORDER BY Resource,Tier,Enchant",
+        )?;
+        let rows = st.query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
+
+    /// (day, total quantity) for the last `days` days, oldest first.
+    pub fn last_gather_days(&self, days: i64) -> rusqlite::Result<Vec<(NaiveDate, i64)>> {
+        let today = Local::now().date_naive();
+        (0..days)
+            .rev()
+            .map(|i| {
+                let d = today - Duration::days(i);
+                let (a, b) = day_range(d);
+                self.conn
+                    .query_row("SELECT COALESCE(SUM(Quantity),0) FROM GatherLog WHERE Ts>=?1 AND Ts<?2", params![a, b], |r| r.get(0))
+                    .map(|q| (d, q))
+            })
+            .collect()
+    }
+
+    pub fn all_gathers(&self) -> rusqlite::Result<Vec<crate::export::GatherExport>> {
+        let mut st = self.conn.prepare(
+            "SELECT g.Ts,COALESCE(s.Character,''),g.Resource,g.Tier,g.Enchant,g.Quantity,g.Note
+             FROM GatherLog g LEFT JOIN Session s ON s.Id=g.SessionId ORDER BY g.Id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(crate::export::GatherExport {
+                time: local(r.get(0)?).format("%Y-%m-%d %H:%M:%S").to_string(),
+                character: r.get(1)?,
+                resource: r.get(2)?,
+                tier: r.get(3)?,
+                enchant: r.get(4)?,
+                quantity: r.get(5)?,
+                note: r.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    // ---------- PvE runs ----------
+
+    pub fn start_pve(&self, name: &str, character: &str, ts: i64) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO PveRun(Name,Character,StartTs) VALUES(?1,?2,?3)", params![name, character, ts])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The run that was started and not stopped yet (survives a program restart).
+    pub fn active_pve(&self) -> rusqlite::Result<Option<PveRunRow>> {
+        self.conn
+            .query_row(&format!("SELECT {RUN_COLS} FROM PveRun WHERE EndTs IS NULL ORDER BY Id DESC LIMIT 1"), [], run_row)
+            .optional()
+    }
+
+    /// Finished runs, newest first.
+    #[cfg(test)]
+    pub fn pve_run(&self, id: i64) -> rusqlite::Result<Option<PveRunRow>> {
+        self.conn.query_row(&format!("SELECT {RUN_COLS} FROM PveRun WHERE Id=?1"), params![id], run_row).optional()
+    }
+
+    pub fn finished_pve(&self, limit: i64) -> rusqlite::Result<Vec<PveRunRow>> {
+        let mut st = self.conn.prepare(&format!("SELECT {RUN_COLS} FROM PveRun WHERE EndTs IS NOT NULL ORDER BY Id DESC LIMIT ?1"))?;
+        let rows = st.query_map(params![limit], run_row)?;
+        rows.collect()
+    }
+
+    pub fn add_pve_item(&self, run: i64, item: i64, qty: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO PveItem(RunId,ItemIndex,Quantity) VALUES(?1,?2,?3)
+             ON CONFLICT(RunId,ItemIndex) DO UPDATE SET Quantity=Quantity+excluded.Quantity",
+            params![run, item, qty],
+        )?;
+        Ok(())
+    }
+
+    /// (item index, quantity, saved unit price) of a run.
+    pub fn pve_items(&self, run: i64) -> rusqlite::Result<Vec<(i64, i64, Option<i64>)>> {
+        let mut st = self.conn.prepare("SELECT ItemIndex,Quantity,UnitPrice FROM PveItem WHERE RunId=?1 ORDER BY ItemIndex")?;
+        let rows = st.query_map(params![run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// Ends the run and freezes the prices (item index -> unit price) so later price changes do not rewrite history.
+    /// Returns the total value.
+    pub fn stop_pve(&self, run: i64, ts: i64, prices: &HashMap<i64, i64>) -> rusqlite::Result<i64> {
+        let mut total = 0;
+        for (item, qty, _) in self.pve_items(run)? {
+            let price = if item == PVE_SILVER { Some(1) } else { prices.get(&item).copied() };
+            total += qty * price.unwrap_or(0);
+            self.conn.execute("UPDATE PveItem SET UnitPrice=?1 WHERE RunId=?2 AND ItemIndex=?3", params![price, run, item])?;
+        }
+        self.conn.execute("UPDATE PveRun SET EndTs=?1, TotalValue=?2 WHERE Id=?3", params![ts, total, run])?;
+        Ok(total)
+    }
+
+    pub fn set_pve_loss(&self, run: i64, loot: i64, gear: i64, note: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE PveRun SET LossLoot=?1, LossGear=?2, Note=?3 WHERE Id=?4", params![loot, gear, note, run])?;
+        Ok(())
+    }
+
+    pub fn mark_pve_died(&self, run: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE PveRun SET Died=1 WHERE Id=?1", params![run])?;
+        Ok(())
+    }
+
+    pub fn delete_pve(&self, run: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM PveItem WHERE RunId=?1", params![run])?;
+        self.conn.execute("DELETE FROM PveRun WHERE Id=?1", params![run])?;
+        Ok(())
+    }
+
+    /// Net silver balance change between two moments (from the silver log).
+    pub fn silver_net(&self, from: i64, to: i64) -> rusqlite::Result<i64> {
+        self.conn.query_row("SELECT COALESCE(SUM(Delta),0) FROM SilverChange WHERE Ts>=?1 AND Ts<=?2", params![from, to], |r| r.get(0))
+    }
+
+    // ---------- fishing ----------
+
+    /// One caught item; `FISH_LOST` (-1) marks a fish that got away.
+    pub fn add_fish(&self, ts: i64, item: i64, qty: i64) -> rusqlite::Result<()> {
+        self.conn.execute("INSERT INTO FishCatch(Ts,ItemIndex,Quantity) VALUES(?1,?2,?3)", params![ts, item, qty])?;
+        Ok(())
+    }
+
+    /// Catch of one day grouped by item: (item index, quantity), without lost fish.
+    pub fn day_fish(&self, day: NaiveDate) -> rusqlite::Result<Vec<(i64, i64)>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare("SELECT ItemIndex,SUM(Quantity) FROM FishCatch WHERE Ts>=?1 AND Ts<?2 AND ItemIndex>=0 GROUP BY ItemIndex")?;
+        let rows = st.query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Days with fishing, newest first: (day, fish caught, fish lost).
+    pub fn fish_days(&self, limit: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT date(Ts,'unixepoch','localtime') AS D,
+                    COALESCE(SUM(CASE WHEN ItemIndex>=0 THEN Quantity END),0),
+                    COALESCE(SUM(CASE WHEN ItemIndex<0 THEN Quantity END),0)
+             FROM FishCatch GROUP BY D ORDER BY D DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map(params![limit], |r| {
+            let d: String = r.get(0)?;
+            Ok((d, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|(d, c, l)| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok().map(|d| (d, c, l))).collect())
+    }
+
+    /// Number of fish that got away on a day.
+    pub fn day_fish_lost(&self, day: NaiveDate) -> rusqlite::Result<i64> {
+        let (a, b) = day_range(day);
+        self.conn.query_row("SELECT COALESCE(SUM(Quantity),0) FROM FishCatch WHERE Ts>=?1 AND Ts<?2 AND ItemIndex<0", params![a, b], |r| r.get(0))
+    }
+
+    /// Latest catches of a day, newest first: (ts, item index, quantity).
+    pub fn recent_fish(&self, day: NaiveDate, limit: i64) -> rusqlite::Result<Vec<(i64, i64, i64)>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare("SELECT Ts,ItemIndex,Quantity FROM FishCatch WHERE Ts>=?1 AND Ts<?2 ORDER BY Id DESC LIMIT ?3")?;
+        let rows = st.query_map(params![a, b, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    // ---------- item prices ----------
+
+    pub fn prices(&self) -> rusqlite::Result<HashMap<String, i64>> {
+        let mut st = self.conn.prepare("SELECT UniqueName,Price FROM ItemPrice")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Your own price: it is kept and never overwritten by an online update.
+    pub fn set_manual_price(&self, unique: &str, price: i64, ts: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO ItemPrice(UniqueName,Price,Manual,Ts) VALUES(?1,?2,1,?3)
+             ON CONFLICT(UniqueName) DO UPDATE SET Price=excluded.Price, Manual=1, Ts=excluded.Ts",
+            params![unique, price, ts],
+        )?;
+        Ok(())
+    }
+
+    /// Online prices: update everything except your own manual prices.
+    pub fn set_auto_prices(&self, prices: &HashMap<String, i64>, ts: i64) -> rusqlite::Result<()> {
+        for (unique, price) in prices {
+            self.conn.execute(
+                "INSERT INTO ItemPrice(UniqueName,Price,Manual,Ts) VALUES(?1,?2,0,?3)
+                 ON CONFLICT(UniqueName) DO UPDATE SET Price=excluded.Price, Ts=excluded.Ts WHERE ItemPrice.Manual=0",
+                params![unique, price, ts],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Every silver change with its character, oldest first (for export).
+    pub fn all_changes(&self) -> rusqlite::Result<Vec<crate::export::ExportRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.Ts, s.Character, c.Delta, c.BalanceAfter
+             FROM SilverChange c JOIN Session s ON s.Id=c.SessionId ORDER BY c.Id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(crate::export::ExportRow {
+                time: local(r.get(0)?).format("%Y-%m-%d %H:%M:%S").to_string(),
+                character: r.get(1)?,
+                change: r.get(2)?,
+                balance: r.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+
+    /// A new PC has no data folder and no database: opening must create both, empty and ready to use.
+    #[test]
+    fn first_start_creates_its_own_empty_database() {
+        let dir = std::env::temp_dir().join(format!("albion-gobbler-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested").join("stats.db");
+        let db = Db::open(&path).unwrap();
+        assert!(path.exists());
+        let day = chrono::Local::now().date_naive();
+        assert_eq!(db.day_totals(day).unwrap(), (0, 0));
+        assert!(db.day_fish(day).unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
