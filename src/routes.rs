@@ -68,6 +68,22 @@ pub fn zone_by_id(id: &str) -> Option<usize> {
     M.get_or_init(|| zones().iter().enumerate().map(|(i, z)| (z.id, i)).collect()).get(id).copied()
 }
 
+/// Display name of a game map id: open-world zones, cities and dungeons come from the game's zone list.
+pub fn zone_label(id: &str) -> String {
+    static NAMES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| include_str!("../zone_names.tsv").lines().filter_map(|l| l.split_once('\t')).collect());
+    if let Some(n) = names.get(id) {
+        return (*n).to_string();
+    }
+    match id.split('@').find(|s| !s.is_empty()) {
+        Some("ISLAND") => "Island".into(),
+        Some("HIDEOUT") => "Hideout".into(),
+        Some("MISTS") => "Mists".into(),
+        Some("RANDOMDUNGEON") => "Dungeon".into(),
+        _ => id.to_string(),
+    }
+}
+
 pub fn is_city(i: usize) -> bool {
     CITIES.contains(&zones()[i].name) && zones()[i].nbrs.len() > 1
 }

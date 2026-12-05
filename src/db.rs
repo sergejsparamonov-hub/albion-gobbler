@@ -5,6 +5,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
+mod logs;
+
 pub struct SessionRow {
     pub character: String,
     pub start: DateTime<Local>,
@@ -69,6 +71,11 @@ const RUN_COLS: &str = "Id,Name,Character,StartTs,EndTs,LossGear,LossLoot,Died,N
 
 pub struct Db {
     conn: Connection,
+}
+
+/// First and last second (exclusive) of a local day, as unix timestamps.
+pub fn day_bounds(day: NaiveDate) -> (i64, i64) {
+    day_range(day)
 }
 
 fn day_range(day: NaiveDate) -> (i64, i64) {
@@ -144,12 +151,19 @@ impl Db {
                ItemIndex INTEGER NOT NULL,
                Quantity INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS IX_Fish_Ts ON FishCatch(Ts);
+             CREATE TABLE IF NOT EXISTS Stat(
+               Id INTEGER PRIMARY KEY AUTOINCREMENT,
+               Ts INTEGER NOT NULL,
+               Kind TEXT NOT NULL,
+               Amount REAL NOT NULL);
+             CREATE INDEX IF NOT EXISTS IX_Stat_Ts ON Stat(Ts);
              CREATE TABLE IF NOT EXISTS ItemPrice(
                UniqueName TEXT PRIMARY KEY,
                Price INTEGER NOT NULL,
                Manual INTEGER NOT NULL DEFAULT 0,
                Ts INTEGER NOT NULL);",
         )?;
+        Self::init_logs(&conn)?;
         Ok(Self { conn })
     }
 
@@ -396,6 +410,44 @@ impl Db {
     /// Net silver balance change between two moments (from the silver log).
     pub fn silver_net(&self, from: i64, to: i64) -> rusqlite::Result<i64> {
         self.conn.query_row("SELECT COALESCE(SUM(Delta),0) FROM SilverChange WHERE Ts>=?1 AND Ts<=?2", params![from, to], |r| r.get(0))
+    }
+
+    // ---------- dashboard stats (fame, re-spec, might, favor, faction) ----------
+
+    pub fn add_stat(&self, ts: i64, kind: &str, amount: f64) -> rusqlite::Result<()> {
+        self.conn.execute("INSERT INTO Stat(Ts,Kind,Amount) VALUES(?1,?2,?3)", params![ts, kind, amount])?;
+        Ok(())
+    }
+
+    /// Sum per kind for one day.
+    pub fn day_stats(&self, day: NaiveDate) -> rusqlite::Result<HashMap<String, f64>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare("SELECT Kind,SUM(Amount) FROM Stat WHERE Ts>=?1 AND Ts<?2 GROUP BY Kind")?;
+        let rows = st.query_map(params![a, b], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+        rows.collect()
+    }
+
+    /// Sum per kind for each of the last `days` days (days without stats are missing).
+    pub fn stat_days(&self, days: i64) -> rusqlite::Result<HashMap<NaiveDate, HashMap<String, f64>>> {
+        let from = Local::now().date_naive() - Duration::days(days);
+        let (a, _) = day_range(from);
+        let mut st = self.conn.prepare("SELECT date(Ts,'unixepoch','localtime'),Kind,SUM(Amount) FROM Stat WHERE Ts>=?1 GROUP BY 1,2")?;
+        let rows = st.query_map(params![a], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?)))?;
+        let mut out: HashMap<NaiveDate, HashMap<String, f64>> = HashMap::new();
+        for r in rows.flatten() {
+            if let Ok(d) = NaiveDate::parse_from_str(&r.0, "%Y-%m-%d") {
+                out.entry(d).or_default().insert(r.1, r.2);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Login sessions that overlap a day: (start, end); the running session has no end.
+    pub fn day_session_spans(&self, day: NaiveDate) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
+        let (a, b) = day_range(day);
+        let mut st = self.conn.prepare("SELECT StartTs,EndTs FROM Session WHERE StartTs<?2 AND (EndTs IS NULL OR EndTs>?1)")?;
+        let rows = st.query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
     // ---------- fishing ----------

@@ -101,6 +101,14 @@ pub fn main_window() -> HWND {
     unsafe { FindWindowW(null(), wide(MAIN_TITLE).as_ptr()) }
 }
 
+/// Hides the main window (it keeps running in the tray).
+pub fn hide_main() {
+    let h = main_window();
+    if !h.is_null() {
+        unsafe { ShowWindow(h, SW_HIDE) };
+    }
+}
+
 pub fn show_main() {
     let h = main_window();
     if !h.is_null() {
@@ -116,8 +124,8 @@ fn icon() -> *mut core::ffi::c_void {
     unsafe {
         let module = GetModuleHandleW(null());
         let size = GetSystemMetrics(SM_CXSMICON);
-        // resource 1 is the icon embedded in release builds
-        let h = LoadImageW(module, std::ptr::dangling::<u16>(), IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        // MAKEINTRESOURCE(1): resource id 1 is the icon embedded in release builds (see app.rc)
+        let h = LoadImageW(module, std::ptr::without_provenance::<u16>(1), IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
         if h.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { h }
     }
 }

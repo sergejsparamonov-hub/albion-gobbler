@@ -58,6 +58,7 @@ impl App {
                 }
                 ui.separator();
                 if ui.button(t(lang, K::Exit)).clicked() {
+                    self.quitting = true;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -193,6 +194,8 @@ impl App {
         // status pill
         let (color, text) = if self.capture.sources == 0 {
             (p.bad, t(lang, K::NoAdmin).to_string())
+        } else if !self.game_up {
+            (Color32::from_rgb(0xF5, 0xA6, 0x23), t(lang, K::GameNotRunning).to_string())
         } else if live {
             (p.good, t(lang, K::Capturing).to_string())
         } else {

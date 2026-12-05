@@ -11,6 +11,12 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Str(String),
+    /// Number arrays (container slots, mail ids, time stamps).
+    Ints(Vec<i64>),
+    /// String arrays (mail subjects and types).
+    Strs(Vec<String>),
+    /// Byte arrays (guids).
+    Bytes(Vec<u8>),
     Other,
 }
 
@@ -24,6 +30,25 @@ impl Value {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn as_ints(&self) -> Option<&[i64]> {
+        match self {
+            Value::Ints(v) => Some(v),
+            _ => None,
+        }
+    }
+    pub fn as_strs(&self) -> Option<&[String]> {
+        match self {
+            Value::Strs(v) => Some(v),
+            _ => None,
+        }
+    }
+    /// A guid (16 bytes) as lower-case hex.
+    pub fn as_guid(&self) -> Option<String> {
+        match self {
+            Value::Bytes(b) if b.len() == 16 => Some(b.iter().map(|x| format!("{x:02x}")).collect()),
             _ => None,
         }
     }
@@ -203,13 +228,12 @@ fn read_typed(r: &mut Reader, code: u8, depth: u32) -> R<Value> {
         }
         67 => {
             let n = r.len()?;
-            r.take(n)?;
-            Value::Other
+            Value::Bytes(r.take(n)?.to_vec())
         }
         68 => {
             let n = r.len()?;
-            r.take(n.checked_mul(2).ok_or(())?)?;
-            Value::Other
+            let raw = r.take(n.checked_mul(2).ok_or(())?)?;
+            Value::Ints((0..n).map(|i| i16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]) as i64).collect())
         }
         69 => {
             let n = r.len()?;
@@ -223,25 +247,28 @@ fn read_typed(r: &mut Reader, code: u8, depth: u32) -> R<Value> {
         }
         71 => {
             let n = r.len()?;
+            let mut v = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
                 let l = r.len()?;
-                r.take(l)?;
+                v.push(String::from_utf8_lossy(r.take(l)?).into_owned());
             }
-            Value::Other
+            Value::Strs(v)
         }
         73 => {
             let n = r.len()?;
+            let mut v = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
-                r.uvar32()?;
+                v.push(zz32(r.uvar32()?));
             }
-            Value::Other
+            Value::Ints(v)
         }
         74 => {
             let n = r.len()?;
+            let mut v = Vec::with_capacity(n.min(1024));
             for _ in 0..n {
-                r.uvar64()?;
+                v.push(zz64(r.uvar64()?));
             }
-            Value::Other
+            Value::Ints(v)
         }
         83 => {
             let n = r.len()?;

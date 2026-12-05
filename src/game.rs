@@ -8,6 +8,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEX
 pub const LAUNCHER_EXE: &str = "AlbionLauncher.exe";
 /// Process names that mean "Albion is already running": the launcher itself the game client or its BattlEye starter.
 const RUNNING_NAMES: [&str; 3] = ["AlbionLauncher.exe", "Albion-Online.exe", "Albion-Online_BE.exe"];
+/// The game client itself (not the launcher).
+const GAME_NAMES: [&str; 2] = ["Albion-Online.exe", "Albion-Online_BE.exe"];
 
 /// Default folder of the launcher: %LOCALAPPDATA%\AlbionOnline\launcher
 pub fn default_dir() -> Option<std::path::PathBuf> {
@@ -22,6 +24,15 @@ pub fn valid_launcher(path: &str) -> bool {
 
 /// True when AlbionLauncher.exe or the game (Albion-Online.exe) is running.
 pub fn running() -> bool {
+    any_running(&RUNNING_NAMES)
+}
+
+/// True when the game client itself is running (the launcher alone does not count).
+pub fn game_running() -> bool {
+    any_running(&GAME_NAMES)
+}
+
+fn any_running(names: &[&str]) -> bool {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
@@ -34,7 +45,7 @@ pub fn running() -> bool {
         while ok {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if RUNNING_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
                 found = true;
                 break;
             }

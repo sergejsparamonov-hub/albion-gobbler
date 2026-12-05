@@ -1,5 +1,20 @@
 # Changes log
 
+## 1.0.0 - 2026-12-06
+Major release: the program now covers most of what StatisticsAnalysisTool does, with only your own character's data.
+- New Dashboard tab: today's fame, re-spec points, silver, might, favor, faction points (per city) and play time, each per hour, plus a table of the last days.
+- New Zones tab: every zone you visit with the time spent, silver, fame and loot value, and a ranking of today's zones per hour.
+- New Loot tab: everything you pick up, harvest or fish today (not only inside PvE runs) with prices, and items by day.
+- New Trade tab: your market sales and purchases, read from the market mails you open in the game, with daily totals.
+- New PvP tab: your deaths (who killed you, their guild, where) and your kills; you can write down what you lost.
+- New Storage tab: what was in each bank tab or chest the last time you opened it, with the estimated value; rename or hide containers.
+- Gathering, PvE, Fishing and RoutePlan are locked (greyed out) while the game is not running, with an orange status at the top.
+- The window's X button now hides the program to the tray (when "Minimize to tray" is on); File > Exit and the tray menu Exit really quit.
+- Sharp multi-size program icon, so the tray icon looks right.
+- More robust: a damaged packet no longer stops the network reading, and the screen survives an internal error.
+- The code was reorganized into smaller parts and all compiler and clippy warnings were fixed.
+- The log notes the first time each kind of game message is seen ("Seen ..."), which helps to find changes after game updates.
+
 ## 0.18.0 - 2026-12-05
 - New start-up splash screen: a small card with the logo, a bouncing mascot with orbiting coins, an animated progress bar with loading messages, and the version. It fills in about 3 seconds, fades out and turns into the main window (at your saved size and position). A click or Esc skips it.
 - No splash when the program starts minimized to the tray (for example with Windows).

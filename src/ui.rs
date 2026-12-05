@@ -20,6 +20,12 @@ type PriceJob = Arc<Mutex<Option<Result<std::collections::HashMap<String, i64>, 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Today,
+    Dashboard,
+    Zones,
+    Loot,
+    Trade,
+    Pvp,
+    Storage,
     Gathering,
     Pve,
     Fishing,
@@ -29,6 +35,19 @@ enum Tab {
 }
 
 mod chrome;
+mod dashboard;
+mod loot;
+mod pvp;
+mod storage;
+mod trade;
+mod zones;
+impl Tab {
+    /// Tabs that only make sense while the game is running.
+    fn needs_game(self) -> bool {
+        matches!(self, Tab::Gathering | Tab::Pve | Tab::Fishing | Tab::RoutePlan)
+    }
+}
+
 mod fishing;
 mod gather;
 mod launch;
@@ -78,6 +97,10 @@ pub struct App {
     price_job: PriceJob,
     price_busy: Arc<std::sync::atomic::AtomicBool>,
     game_running: bool,
+    /// The game client itself is running (tabs that need live game data are locked otherwise).
+    game_up: bool,
+    /// Set when the user chose File > Exit: then the close button really quits.
+    quitting: bool,
     game_checked: Option<std::time::Instant>,
 }
 
@@ -102,7 +125,7 @@ impl App {
     pub fn new(tracker: Arc<Mutex<Tracker>>, capture: Arc<Capture>, settings: Settings, data_dir: PathBuf) -> Self {
         let tab_settings_path = data_dir.join("settings.ini");
         let pal = theme::palette(settings.theme, settings.accent, settings.opacity);
-        Self { tracker, capture, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_checked: None }
+        Self { tracker, capture, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -176,6 +199,12 @@ impl eframe::App for App {
             self.splash_ui(ui);
             return;
         }
+        // the window's X button: with "minimize to tray" on, hide to the tray instead of quitting
+        if ui.input(|i| i.viewport().close_requested()) && self.settings.minimize_to_tray && !self.quitting {
+            ui.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray::hide_main();
+            log::info("Window closed to the tray");
+        }
         ui.request_repaint_after(std::time::Duration::from_secs(1));
         let before = self.settings.clone();
         tray::configure(&self.settings);
@@ -183,7 +212,11 @@ impl eframe::App for App {
         self.track_window(ui);
         if self.game_checked.map(|t| t.elapsed().as_secs() >= 2).unwrap_or(true) {
             self.game_running = crate::game::running();
+            self.game_up = crate::game::game_running();
             self.game_checked = Some(std::time::Instant::now());
+        }
+        if !self.game_up && self.tab.needs_game() {
+            self.tab = Tab::Today; // the game was closed: leave the locked tab
         }
         if self.applied_top != Some(self.settings.always_on_top) {
             let level = if self.settings.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
@@ -199,12 +232,13 @@ impl eframe::App for App {
             self.header(ui, p, lang);
             self.alert_banner(ui, p, lang);
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                for (tab, key) in [(Tab::Today, K::Today), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
+            ui.horizontal_wrapped(|ui| {
+                for (tab, key) in [(Tab::Today, K::Today), (Tab::Dashboard, K::Dashboard), (Tab::Zones, K::Zones), (Tab::Loot, K::Loot), (Tab::Trade, K::Trade), (Tab::Pvp, K::Pvp), (Tab::Storage, K::Storage), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
                     let sel = self.tab == tab;
                     let label = RichText::new(t(lang, key)).strong().color(if sel { p.accent_text } else { p.text });
                     let btn = egui::Button::new(label).fill(if sel { p.accent } else { p.card });
-                    if ui.add(btn).clicked() {
+                    let locked = tab.needs_game() && !self.game_up;
+                    if ui.add_enabled(!locked, btn).on_disabled_hover_text(t(lang, K::TabLocked)).clicked() {
                         self.tab = tab;
                     }
                 }
@@ -213,6 +247,12 @@ impl eframe::App for App {
             let h = (ui.available_height() - self.settings.log_h - 130.0).max(120.0);
             egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Today => self.today(ui, p, lang),
+                Tab::Dashboard => self.dashboard(ui, p, lang),
+                Tab::Zones => self.zones_tab(ui, p, lang),
+                Tab::Loot => self.loot_tab(ui, p, lang),
+                Tab::Trade => self.trade_tab(ui, p, lang),
+                Tab::Pvp => self.pvp_tab(ui, p, lang),
+                Tab::Storage => self.storage_tab(ui, p, lang),
                 Tab::Gathering => self.gathering(ui, p, lang),
                 Tab::Pve => self.pve(ui, p, lang),
                 Tab::Fishing => self.fishing(ui, p, lang),

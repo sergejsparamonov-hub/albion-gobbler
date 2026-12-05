@@ -49,8 +49,7 @@ pub fn lookup(index: i64) -> Option<&'static Item> {
     table().get(&index)
 }
 
-/// Item index for a unique name (test helper).
-#[cfg(test)]
+/// Item index for a unique name.
 pub fn index_of(unique: &str) -> Option<i64> {
     static T: OnceLock<HashMap<&'static str, i64>> = OnceLock::new();
     T.get_or_init(|| table().iter().map(|(i, it)| (it.unique, *i)).collect()).get(unique).copied()
