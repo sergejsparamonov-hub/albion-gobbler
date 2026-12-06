@@ -137,6 +137,8 @@ pub struct Settings {
     /// Silver amount (absolute change) that triggers an alert.
     pub alert_threshold: i64,
     pub alert_sound: bool,
+    /// Market tax in percent that is taken off your sales in the Trade tab (4 with premium, 8 without).
+    pub trade_tax: i64,
     /// Window size (logical points) and position, remembered between runs.
     pub win_w: f32,
     pub win_h: f32,
@@ -155,14 +157,14 @@ pub const DEFAULT_WIN: (f32, f32) = (520.0, 640.0);
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::En, theme: ThemeMode::Dark, accent: Accent::Gold, zoom: 1.0, opacity: 1.0, export_format: ExportFormat::Csv, log_h: 90.0, sessions_h: 130.0, changes_h: 220.0, always_on_top: false, minimize_to_tray: true, start_with_windows: false, alert_enabled: true, alert_threshold: 100_000, alert_sound: true, win_w: DEFAULT_WIN.0, win_h: DEFAULT_WIN.1, win_pos: None, gather_res: 0, gather_tier: 4, gather_ench: 0, game_path: String::new(), auto_gather: true }
+        Self { lang: Lang::En, theme: ThemeMode::Dark, accent: Accent::Gold, zoom: 1.0, opacity: 1.0, export_format: ExportFormat::Csv, log_h: 90.0, sessions_h: 130.0, changes_h: 220.0, always_on_top: false, minimize_to_tray: false, start_with_windows: false, alert_enabled: true, alert_threshold: 100_000, alert_sound: true, trade_tax: 4, win_w: DEFAULT_WIN.0, win_h: DEFAULT_WIN.1, win_pos: None, gather_res: 0, gather_tier: 4, gather_ench: 0, game_path: String::new(), auto_gather: true }
     }
 }
 
 impl Settings {
     pub fn to_ini(&self) -> String {
         format!(
-            "; Albion Gobbler settings - safe to edit by hand\n[ui]\nlanguage={}\ntheme={}\naccent={}\ntext_size={:.2}\nopacity={:.2}\nexport_format={}\nalways_on_top={}\nminimize_to_tray={}\nstart_with_windows={}\nalert_enabled={}\nalert_threshold={}\nalert_sound={}\ngather_resource={}\ngather_tier={}\ngather_enchant={}\nauto_gather={}\ngame_path={}\n\n[layout]\nlog_height={:.0}\nsessions_height={:.0}\nchanges_height={:.0}\n\n[window]\nwidth={:.0}\nheight={:.0}\n{}",
+            "; Albion Gobbler settings - safe to edit by hand\n[ui]\nlanguage={}\ntheme={}\naccent={}\ntext_size={:.2}\nopacity={:.2}\nexport_format={}\nalways_on_top={}\nminimize_to_tray={}\nstart_with_windows={}\nalert_enabled={}\nalert_threshold={}\nalert_sound={}\ntrade_tax={}\ngather_resource={}\ngather_tier={}\ngather_enchant={}\nauto_gather={}\ngame_path={}\n\n[layout]\nlog_height={:.0}\nsessions_height={:.0}\nchanges_height={:.0}\n\n[window]\nwidth={:.0}\nheight={:.0}\n{}",
             self.lang.code(),
             self.theme.code(),
             self.accent.code(),
@@ -175,6 +177,7 @@ impl Settings {
             self.alert_enabled,
             self.alert_threshold,
             self.alert_sound,
+            self.trade_tax,
             self.gather_res,
             self.gather_tier,
             self.gather_ench,
@@ -213,6 +216,7 @@ impl Settings {
                 "alert_enabled" => s.alert_enabled = parse_bool(v).unwrap_or(s.alert_enabled),
                 "alert_threshold" => s.alert_threshold = v.replace([' ', '_'], "").parse().unwrap_or(s.alert_threshold),
                 "alert_sound" => s.alert_sound = parse_bool(v).unwrap_or(s.alert_sound),
+                "trade_tax" => s.trade_tax = v.parse::<i64>().map(|x| x.clamp(0, 50)).unwrap_or(s.trade_tax),
                 "width" => s.win_w = v.parse().unwrap_or(s.win_w),
                 "height" => s.win_h = v.parse().unwrap_or(s.win_h),
                 "x" => px = v.parse().ok(),
@@ -274,7 +278,7 @@ mod tests {
 
     #[test]
     fn ini_roundtrip() {
-        let s = Settings { lang: Lang::Lv, theme: ThemeMode::Light, accent: Accent::Violet, zoom: 1.2, opacity: 0.7, export_format: ExportFormat::Xml, log_h: 120.0, sessions_h: 200.0, changes_h: 300.0, always_on_top: true, minimize_to_tray: false, start_with_windows: true, alert_enabled: false, alert_threshold: 2_500_000, alert_sound: false, win_w: 700.0, win_h: 800.0, win_pos: Some((120.0, 80.0)), gather_res: 3, gather_tier: 6, gather_ench: 2, game_path: r"C:\Users\Bob Smith\AppData\Local\AlbionOnline\launcher\AlbionLauncher.exe".into(), auto_gather: false };
+        let s = Settings { lang: Lang::Lv, theme: ThemeMode::Light, accent: Accent::Violet, zoom: 1.2, opacity: 0.7, export_format: ExportFormat::Xml, log_h: 120.0, sessions_h: 200.0, changes_h: 300.0, always_on_top: true, minimize_to_tray: false, start_with_windows: true, alert_enabled: false, alert_threshold: 2_500_000, alert_sound: false, trade_tax: 8, win_w: 700.0, win_h: 800.0, win_pos: Some((120.0, 80.0)), gather_res: 3, gather_tier: 6, gather_ench: 2, game_path: r"C:\Users\Bob Smith\AppData\Local\AlbionOnline\launcher\AlbionLauncher.exe".into(), auto_gather: false };
         assert_eq!(Settings::from_ini(&s.to_ini()), s);
     }
 

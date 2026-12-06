@@ -90,7 +90,16 @@ fn main() -> eframe::Result {
     }
     log::init(&dir.join("albion-gobbler.log"));
     log::info(format!("Albion Gobbler {} started", env!("CARGO_PKG_VERSION")));
-    let database = db::Db::open(&dir.join("stats.db")).expect("cannot open database");
+    let db_path = dir.join("stats.db");
+    let database = db::Db::open(&db_path)
+        .or_else(|e| {
+            // a damaged database file must not stop the program: keep it aside for repair and start a fresh one
+            log::error(format!("Cannot open the database ({e}); moving it aside and starting a new one"));
+            let aside = dir.join(format!("stats.db.damaged-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+            let _ = std::fs::rename(&db_path, aside);
+            db::Db::open(&db_path)
+        })
+        .expect("cannot create the database");
     let tracker = Arc::new(Mutex::new(Tracker::new(database)));
     let capture = Arc::new(Capture::start(tracker.clone()));
     let mut settings = settings::Settings::load(&dir.join("settings.ini"));

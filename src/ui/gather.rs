@@ -7,9 +7,7 @@ impl App {
     pub(super) fn export_gather(&mut self, fmt: ExportFormat, lang: Lang) {
         let path = self.data_dir.join(format!("albion-gobbler-gathering.{}", fmt.ext()));
         let res = self
-            .tracker
-            .lock()
-            .unwrap()
+            .tr()
             .db()
             .all_gathers()
             .map_err(std::io::Error::other)
@@ -161,13 +159,21 @@ impl App {
                 ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
                 return;
             }
-            egui::Grid::new("ghist").striped(true).num_columns(2).spacing([28.0, 6.0]).show(ui, |ui| {
-                for (d, q) in shown {
-                    ui.label(d.format("%d.%m.%Y").to_string());
-                    ui.label(RichText::new(format!("x {}", n(*q))).strong());
-                    ui.end_row();
-                }
-            });
+            // one collapsible block per day: total in the title, the resources of that day inside
+            for (d, q) in shown {
+                let per_day = self.tr().db().day_gather_totals(*d).unwrap_or_default();
+                let title = format!("{}   -   x {}", d.format("%d.%m.%Y"), n(*q));
+                egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(format!("gday_{d}")).show(ui, |ui| {
+                    egui::Grid::new(format!("gdayg_{d}")).striped(true).num_columns(3).spacing([24.0, 4.0]).show(ui, |ui| {
+                        for (res, tier, ench, qty) in &per_day {
+                            ui.label(res_label(lang, res));
+                            ui.label(RichText::new(format!("T{tier}.{ench}")).color(p.accent).strong());
+                            ui.label(RichText::new(format!("x {}", n(*qty))).strong());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
         });
     }
 }

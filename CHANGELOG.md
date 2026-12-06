@@ -1,5 +1,20 @@
 # Changes log
 
+## 1.1.0 - 2026-12-06
+Per-character statistics, backup and restore, a navigator-style route planner and a new look for the Dashboard and History.
+- Every character has its own statistics. A new "Statistics of" box in the header chooses the current character, all characters, or one by name; all tabs follow it. Existing data is assigned to the right character automatically.
+- New backup and restore (Settings, first card, and File menu): one file holds all statistics, history, prices and settings. Copy it to a new PC, choose it and press Restore to get everything back.
+- RoutePlan now works like a navigator: routes use the real walking distance between the portals inside each zone, the route starts from the zone you are in and follows you, and after a wrong turn it is recalculated from where you are. Red and black zones on a route are listed as "not safe" in the planner and in the corner window. The last zone is remembered between program starts.
+- Dashboard redesigned: banner with play time and silver, coloured tiles with icons and a bar against your best recent day, charts for fame and silver, coloured table.
+- History redesigned in the same style: 30-day banner, tiles, gained/spent chart with hover, table with a net bar and the fame of each day.
+- Gathering and Fishing history by day: click a day to see the resources or the fish of that day.
+- Trade: sales are shown after the market tax (percent can be changed in the tab); market mails are read more reliably. Open (click) a market mail in the game before taking or deleting it.
+- Price update: retries when the price server is busy and keeps the prices it got.
+- Text size and transparency sliders rebuilt: visible bar, value in percent, text size applied on release.
+- PvP: monster killers shown with readable names, expedition zones named.
+- The Zones and Storage tabs were removed. "Minimize to tray" is off by default (your saved choice is kept).
+- More robust: a damaged database file is moved aside instead of stopping the program; internal error handling and code comments were cleaned up.
+
 ## 1.0.0 - 2026-12-06
 Major release: the program now covers most of what StatisticsAnalysisTool does, with only your own character's data.
 - New Dashboard tab: today's fame, re-spec points, silver, might, favor, faction points (per city) and play time, each per hour, plus a table of the last days.

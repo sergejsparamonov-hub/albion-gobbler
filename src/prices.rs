@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
+use crate::log;
 use std::process::Command;
 
 const CITIES: &str = "Caerleon,Bridgewatch,Fort%20Sterling,Lymhurst,Martlock,Thetford,Brecilien";
@@ -38,21 +39,63 @@ pub fn parse_prices(json: &str) -> Result<HashMap<String, i64>, String> {
         .collect())
 }
 
+/// One download. Returns the HTTP status and the body.
+fn get(url: &str) -> Result<(u16, String), String> {
+    let out = Command::new("curl.exe")
+        .args(["-s", "-m", "30", "-w", "\n%{http_code}", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("curl.exe: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", "0"));
+    let code: u16 = code.trim().parse().unwrap_or(0);
+    if code == 0 {
+        return Err(format!("no connection (curl code {})", out.status.code().unwrap_or(-1)));
+    }
+    Ok((code, body.to_string()))
+}
+
 /// Fetches prices for the given unique item names (blocking: call from a worker thread).
+/// The server limits the request rate (HTTP 429), so a batch is retried after a pause; batches that still
+/// fail are skipped, and the update fails only when nothing at all could be loaded.
 pub fn fetch(host: &str, names: &[String]) -> Result<HashMap<String, i64>, String> {
     let mut all = HashMap::new();
-    for chunk in names.chunks(40) {
-        let url = format!("https://{host}/api/v2/stats/prices/{}.json?locations={CITIES}", chunk.join(","));
-        let out = Command::new("curl.exe")
-            .args(["-s", "-f", "-m", "30", &url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("curl.exe: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("download failed (code {})", out.status.code().unwrap_or(-1)));
+    let mut last_err = None;
+    for (i, chunk) in names.chunks(40).enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(700));
         }
-        all.extend(parse_prices(&String::from_utf8_lossy(&out.stdout))?);
+        let url = format!("https://{host}/api/v2/stats/prices/{}.json?locations={CITIES}", chunk.join(","));
+        let mut done = false;
+        for attempt in 0..4u64 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_secs(attempt * 3));
+            }
+            match get(&url) {
+                Ok((200, body)) => {
+                    all.extend(parse_prices(&body)?);
+                    done = true;
+                    break;
+                }
+                Ok((code, _)) if code == 429 || code >= 500 => last_err = Some(format!("server busy (HTTP {code}), try again in a minute")),
+                Ok((code, _)) => {
+                    last_err = Some(format!("server answered HTTP {code}"));
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if !done {
+            log::error(format!("Price batch {} failed: {}", i + 1, last_err.as_deref().unwrap_or("?")));
+        }
     }
+    if all.is_empty()
+        && let Some(e) = last_err {
+            return Err(e);
+        }
     Ok(all)
 }
 

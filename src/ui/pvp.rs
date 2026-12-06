@@ -3,6 +3,17 @@
 use super::*;
 use crate::routes;
 
+/// Monsters come as internal names like "@MOB_T5_MOB_EXP_KEEPER_CHIEFTAIN_BOSS": show "T5 Keeper Chieftain Boss".
+fn killer_name(raw: &str) -> String {
+    let Some(rest) = raw.strip_prefix("@MOB_").or_else(|| raw.strip_prefix("MOB_")) else { return raw.to_string() };
+    let words: Vec<String> = rest
+        .split('_')
+        .filter(|w| !w.is_empty() && !matches!(*w, "MOB" | "EXP"))
+        .map(|w| if w.len() <= 2 && w.starts_with('T') { w.to_string() } else { w[..1].to_uppercase() + &w[1..].to_lowercase() })
+        .collect();
+    words.join(" ")
+}
+
 impl App {
     pub(super) fn pvp_tab(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
         let rows = self.tr().db().recent_pvp(100).unwrap_or_default();
@@ -44,7 +55,7 @@ impl App {
                     } else {
                         ui.label(RichText::new(t(lang, K::PvpKills)).color(p.good));
                     }
-                    ui.label(&r.other);
+                    ui.label(killer_name(&r.other));
                     ui.label(RichText::new(&r.guild).color(p.weak));
                     ui.label(routes::zone_label(&r.zone));
                     if r.kind == "death" {

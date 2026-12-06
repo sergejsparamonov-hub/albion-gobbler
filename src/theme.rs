@@ -89,10 +89,12 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         w.corner_radius = radius;
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.card_border);
-    v.widgets.inactive.bg_fill = p.card;
+    // slider rail and handle: must stand out from the window background (buttons use weak_bg_fill)
+    v.widgets.inactive.bg_fill = if p.dark { rgb(0x4A5367) } else { rgb(0xC9C1AE) };
+    v.slider_trailing_fill = true;
     v.widgets.inactive.weak_bg_fill = p.card;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.card_border);
-    v.widgets.hovered.bg_fill = p.card;
+    v.widgets.hovered.bg_fill = if p.dark { rgb(0x5B6580) } else { rgb(0xB5AD98) };
     v.widgets.hovered.weak_bg_fill = p.accent.gamma_multiply(0.18);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
     v.widgets.active.bg_fill = p.accent;

@@ -1,12 +1,7 @@
-//! Extra logs built from game messages: zone history, loot log, market mails (trades), deaths and kills,
-//! and storage snapshots (what was in a bank tab / chest the last time it was opened).
+//! Extra logs built from game messages: the current zone, the daily loot log, market mails (trades),
+//! and deaths and kills (PvP).
 
 use super::*;
-
-/// Zones where opened containers are bank tabs or storage (not loot chests): cities, islands and hideouts.
-fn storage_zone(zone: &str) -> bool {
-    zone.starts_with("@ISLAND@") || zone.starts_with("@HIDEOUT@") || crate::routes::zone_by_id(zone).map(crate::routes::is_city).unwrap_or(false)
-}
 
 /// .NET ticks (100 ns since year 1) or unix seconds -> unix seconds.
 fn mail_time(v: i64, fallback: i64) -> i64 {
@@ -16,10 +11,10 @@ fn mail_time(v: i64, fallback: i64) -> i64 {
 }
 
 impl Tracker {
-    /// Remembers the current zone and writes a zone history entry when it really changed.
-    pub(super) fn set_zone(&mut self, now: i64, zone: &str) {
+    /// Remembers the current zone (death log, route planner) and keeps it for the next start of the program.
+    pub(super) fn set_zone(&mut self, _now: i64, zone: &str) {
         if self.zone.as_deref() != Some(zone) {
-            let _ = self.db.add_zone_visit(now, zone);
+            self.db.set_kv("zone", zone);
         }
         self.zone = Some(zone.to_string());
     }
@@ -31,66 +26,52 @@ impl Tracker {
         }
     }
 
-    /// New item objects (id -> item index and amount); needed to know what a container holds.
-    pub(super) fn remember_item(&mut self, params: &Params) {
-        let (Some(id), Some(item)) = (params.get(&0).and_then(|v| v.as_i64()), params.get(&1).and_then(|v| v.as_i64())) else { return };
-        let qty = params.get(&2).and_then(|v| v.as_i64()).unwrap_or(1).max(1);
-        if self.items_seen.len() > 300_000 {
-            self.items_seen.clear();
-        }
-        self.items_seen.insert(id, (item, qty));
-    }
-
-    /// A container (bank tab, chest, inventory) was attached: param 1 guid, param 3 item object ids per slot.
-    pub(super) fn on_container(&mut self, now: i64, params: &Params) {
-        let (Some(guid), Some(slots)) = (params.get(&1).and_then(|v| v.as_guid()), params.get(&3).and_then(|v| v.as_ints())) else { return };
-        let Some(zone) = self.zone.clone() else { return };
-        if !storage_zone(&zone) {
-            return;
-        }
-        let mut items: HashMap<i64, i64> = HashMap::new();
-        for id in slots.iter().filter(|s| **s > 0) {
-            if let Some((item, qty)) = self.items_seen.get(id) {
-                *items.entry(*item).or_default() += qty;
-            }
-        }
-        if items.is_empty() {
-            return;
-        }
-        let list: Vec<(i64, i64)> = items.into_iter().collect();
-        match self.db.save_vault(&guid, &zone, now, &list) {
-            Ok(()) => log::info(format!("Storage: container {}.. with {} kinds of items saved", &guid[..8], list.len())),
-            Err(e) => log::error(format!("Storage save failed: {e}")),
-        }
-    }
-
     /// Mail list: param 3 mail ids, 7 subjects, 11 mail types, 12 time stamps.
     pub(super) fn on_mail_infos(&mut self, params: &Params) {
         let (Some(ids), Some(types), Some(times)) = (params.get(&3).and_then(|v| v.as_ints()), params.get(&11).and_then(|v| v.as_strs()), params.get(&12).and_then(|v| v.as_ints())) else { return };
         for ((id, kind), ts) in ids.iter().zip(types).zip(times) {
             self.mail_info.insert(*id, (kind.clone(), *ts));
         }
+        let market = types.iter().filter(|t| t.starts_with("MARKETPLACE_")).count();
+        log::info(format!("Mail list: {} mails, {market} from the market", ids.len()));
     }
 
     /// A mail was opened: market mails become trades. Content: quantity|item|total price|unit price (prices x10000).
+    /// The mail type is param 1 of the answer (or the earlier mail list); the content is found in whichever parameter holds it.
     pub(super) fn on_mail_read(&mut self, now: i64, params: &Params) {
-        let (Some(id), Some(content)) = (params.get(&0).and_then(|v| v.as_i64()), params.get(&1).and_then(|v| v.as_str())) else { return };
-        let Some((kind, ts)) = self.mail_info.get(&id).cloned() else { return };
-        let kind = match kind.as_str() {
-            "MARKETPLACE_SELLORDER_FINISHED_SUMMARY" => "sold",
-            "MARKETPLACE_BUYORDER_FINISHED_SUMMARY" => "bought",
-            _ => return,
+        use crate::photon::Value;
+        let Some(id) = params.get(&0).and_then(|v| v.as_i64()) else { return };
+        let info = self.mail_info.get(&id).cloned();
+        let shown = |v: Option<&crate::photon::Value>| v.map(|v| format!("{v:?}")).unwrap_or_default();
+        log::info(format!("Mail {id} opened: type {}", shown(params.get(&1)).chars().take(60).collect::<String>()));
+        let kind_name = params.get(&1).and_then(|v| v.as_str()).filter(|s| s.starts_with("MARKETPLACE_")).map(|s| s.to_string()).or_else(|| info.as_ref().map(|i| i.0.clone())).unwrap_or_default();
+        let kind = if kind_name.starts_with("MARKETPLACE_SELLORDER") {
+            "sold"
+        } else if kind_name.starts_with("MARKETPLACE_BUYORDER") {
+            "bought"
+        } else {
+            return;
+        };
+        let mut texts: Vec<&str> = Vec::new();
+        for v in params.values() {
+            match v {
+                Value::Str(s) => texts.push(s),
+                Value::Strs(l) => texts.extend(l.iter().map(|s| s.as_str())),
+                _ => {}
+            }
+        }
+        let Some(content) = texts.into_iter().find(|s| s.matches('|').count() >= 3) else {
+            log::info(format!("Market mail {id} ({kind_name}) has no readable content"));
+            return;
         };
         let f: Vec<&str> = content.split('|').collect();
-        if f.len() < 4 {
-            return;
-        }
         let qty: i64 = f[0].trim().parse().unwrap_or(0);
         let total: i64 = f[2].trim().parse::<i64>().unwrap_or(0) / 10_000;
         if qty <= 0 || total <= 0 {
             return;
         }
-        match self.db.add_trade(id, mail_time(ts, now), kind, f[1].trim(), qty, total) {
+        let ts = info.map(|i| mail_time(i.1, now)).unwrap_or(now);
+        match self.db.add_trade(id, ts, kind, f[1].trim(), qty, total) {
             Ok(true) => log::info(format!("Trade ({kind}): {qty} x {} for {total}", f[1].trim())),
             Ok(false) => {}
             Err(e) => log::error(format!("Trade save failed: {e}")),

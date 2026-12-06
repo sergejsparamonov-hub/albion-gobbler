@@ -50,6 +50,8 @@ pub(super) struct Nav {
     /// Set when we entered a zone that is not on the route (the route was recalculated from there).
     wrong: Option<usize>,
     last_zone: Option<String>,
+    /// The planner zone we were in before the current one (the portal we came out of decides the new distances).
+    came_from: Option<usize>,
     synced: bool,
 }
 
@@ -80,20 +82,37 @@ struct Hud {
     then: String,
     arrived: bool,
     wrong: Option<String>,
+    /// Red or black zone that is the current zone or the next one: shown as a warning.
+    risk: Option<String>,
     waiting: bool,
     step: String,
 }
 
 impl App {
+    /// The planner zone the player is in; in a dungeon or on an island the last open-world zone stays.
+    fn update_here(&mut self) -> Option<usize> {
+        let zone = self.tr().zone.clone();
+        if let Some(i) = zone.as_deref().and_then(routes::zone_by_id) {
+            self.route_here = Some(i);
+        }
+        self.route_here
+    }
+
     /// Follows the game: advances along the route, or recalculates it when you went the wrong way.
     fn nav_tick(&mut self) {
+        let here_now = self.update_here();
+        if self.route_follow && here_now.is_some() {
+            self.route_from = here_now;
+        }
         let (Some(a), Some(b)) = (self.route_from, self.route_to) else {
             self.nav = None;
             return;
         };
-        let stale = self.nav.as_ref().map(|n| n.from != a || n.to != b || n.mode != self.route_mode).unwrap_or(true);
+        let follow = self.route_follow && here_now.is_some();
+        // when following, moving along (or off) the route is handled below and must not restart the navigation
+        let stale = self.nav.as_ref().map(|n| (!follow && n.from != a) || n.to != b || n.mode != self.route_mode).unwrap_or(true);
         if stale {
-            self.nav = routes::find(a, b, mode_of(self.route_mode)).map(|path| Nav { from: a, to: b, mode: self.route_mode, path, step: 0, wrong: None, last_zone: None, synced: false });
+            self.nav = routes::find(a, b, mode_of(self.route_mode), None).map(|path| Nav { from: a, to: b, mode: self.route_mode, path, step: 0, wrong: None, last_zone: None, came_from: None, synced: false });
         }
         let zone = self.tr().zone.clone();
         let Some(nav) = self.nav.as_mut() else { return };
@@ -102,10 +121,12 @@ impl App {
         }
         nav.last_zone = zone.clone();
         let Some(cur) = zone.as_deref().and_then(routes::zone_by_id) else { return };
+        let came_from = nav.path.get(nav.step).copied().filter(|&p| p != cur).or(nav.came_from);
+        nav.came_from = came_from;
         if let Some(k) = nav.path.iter().position(|&i| i == cur) {
             nav.step = k;
             nav.wrong = None;
-        } else if let Some(path) = routes::find(cur, nav.to, mode_of(nav.mode)) {
+        } else if let Some(path) = routes::find(cur, nav.to, mode_of(nav.mode), came_from) {
             if nav.synced {
                 nav.wrong = Some(cur);
                 crate::tray::warn_beep();
@@ -124,12 +145,17 @@ impl App {
         let arrived = nav.step >= last;
         let dir_at = |k: usize| if k < last { routes::exit_dir(nav.path[k], nav.path[k + 1]).to_string() } else { String::new() };
         Some(Hud {
-            title: format!("{} \u{2192} {}", zs[nav.from].name, zs[nav.to].name),
+            title: format!("{} \u{2192} {}", zs[nav.path[nav.step.min(last)]].name, zs[nav.to].name),
             dir: dir_at(nav.step),
             next: if arrived { String::new() } else { zs[nav.path[nav.step + 1]].name.to_string() },
             then: if nav.step + 1 < last { format!("{} {}", t(lang, K::NavThen), dir_at(nav.step + 1)) } else { String::new() },
             arrived,
             wrong: nav.wrong.map(|z| format!("{}  {} {}", t(lang, K::NavWrong), t(lang, K::NavNow), zs[z].name)),
+            risk: [nav.step, nav.step + 1]
+                .into_iter()
+                .filter_map(|k| nav.path.get(k))
+                .find(|&&i| matches!(zs[i].danger, Danger::Red | Danger::Black))
+                .map(|&i| format!("(!) {} {} ({})", t(lang, K::NavRisk), zs[i].name, t(lang, danger_key(zs[i].danger)))),
             waiting: nav.last_zone.is_none(),
             step: format!("{} {}/{}", t(lang, K::NavStep), nav.step + 1, last + 1),
         })
@@ -146,7 +172,7 @@ impl App {
         let p = self.pal;
         let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).max(0.5);
         let screen_w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN) } as f32;
-        let (w, h) = (270.0, 150.0);
+        let (w, h) = (270.0, if hud.risk.is_some() { 170.0 } else { 150.0 });
         let builder = egui::ViewportBuilder::default()
             .with_title("Albion Gobbler - route")
             .with_inner_size([w, h])
@@ -190,6 +216,9 @@ impl App {
                     if !hud.then.is_empty() {
                         ui.label(RichText::new(&hud.then).color(weak));
                     }
+                }
+                if let Some(r) = &hud.risk {
+                    ui.label(RichText::new(r).strong().color(if danger { Color32::WHITE } else { p.bad }));
                 }
                 if hud.waiting {
                     ui.label(RichText::new(t(lang, K::NavWaiting)).small().color(weak));
@@ -240,8 +269,22 @@ impl App {
             ui.label(RichText::new(t(lang, K::RoutePlan)).strong().size(16.0));
             ui.label(RichText::new(t(lang, K::RouteIntro)).small().color(p.weak));
             ui.add_space(8.0);
+            let here = self.update_here();
             let (a, b) = self.route_filter.split_at_mut(1);
-            Self::zone_picker(ui, &p, lang, K::RouteFrom, &mut self.route_from, &mut a[0]);
+            ui.checkbox(&mut self.route_follow, t(lang, K::NavFollow));
+            if self.route_follow {
+                if here.is_some() {
+                    self.route_from = here;
+                    let name = self.route_from.map(|i| zs[i].name.to_string()).unwrap_or_else(|| "-".into());
+                    ui.label(RichText::new(format!("{}: {name}", t(lang, K::RouteFrom))).strong());
+                } else {
+                    // position unknown: choose the start by hand until the game tells where you are
+                    ui.label(RichText::new(t(lang, K::NavFollowWait)).small().color(p.weak));
+                    Self::zone_picker(ui, &p, lang, K::RouteFrom, &mut self.route_from, &mut a[0]);
+                }
+            } else {
+                Self::zone_picker(ui, &p, lang, K::RouteFrom, &mut self.route_from, &mut a[0]);
+            }
             ui.add_space(4.0);
             Self::zone_picker(ui, &p, lang, K::RouteTo, &mut self.route_to, &mut b[0]);
             ui.add_space(6.0);
@@ -250,6 +293,7 @@ impl App {
                     ui.selectable_value(&mut self.route_mode, m, t(lang, k));
                 }
                 if ui.button(t(lang, K::RouteSwap)).clicked() {
+                    self.route_follow = false;
                     std::mem::swap(&mut self.route_from, &mut self.route_to);
                 }
             });
@@ -267,23 +311,31 @@ impl App {
                     && self.route_from != Some(i) && ui.button(t(lang, K::NavUseHere)).clicked() {
                         self.route_from = Some(i);
                     }
+                ui.checkbox(&mut self.route_overlay, t(lang, K::NavOverlay));
             });
-            ui.checkbox(&mut self.route_overlay, t(lang, K::NavOverlay));
         });
         ui.add_space(8.0);
         let mut copy: Option<String> = None;
         card(ui, &p, |ui| {
             let (Some(a), Some(b)) = (self.route_from, self.route_to) else { return };
             let mode = [Mode::Safest, Mode::Shortest, Mode::NoRedBlack][self.route_mode.min(2) as usize];
-            match routes::find(a, b, mode) {
+            match routes::find(a, b, mode, None) {
                 None => {
                     ui.label(RichText::new(t(lang, K::RouteNone)).color(p.bad));
                 }
                 Some(path) => {
                     let risky = path.iter().any(|&i| matches!(zs[i].danger, Danger::Red | Danger::Black));
-                    ui.label(RichText::new(format!("{} \u{2192} {}: {} {}", zs[a].name, zs[b].name, path.len() - 1, t(lang, K::RouteJumps))).strong());
+                    ui.label(RichText::new(format!("{} \u{2192} {}: {} {}  (~{} {})", zs[a].name, zs[b].name, path.len() - 1, t(lang, K::RouteJumps), routes::length(&path, None), t(lang, K::RouteMeters))).strong());
                     if risky {
                         ui.label(RichText::new(t(lang, K::RouteDanger)).strong().color(p.bad));
+                        // which zones exactly, in the order you meet them (the start and the end count too)
+                        let list: Vec<String> = path
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, i)| matches!(zs[**i].danger, Danger::Red | Danger::Black))
+                            .map(|(k, i)| format!("{}. {} ({})", k + 1, zs[*i].name, t(lang, danger_key(zs[*i].danger))))
+                            .collect();
+                        ui.label(RichText::new(format!("{} {}", t(lang, K::RouteRiskyList), list.join(", "))).color(p.bad));
                     } else {
                         ui.label(RichText::new(t(lang, K::RouteAllSafe)).color(p.good));
                     }

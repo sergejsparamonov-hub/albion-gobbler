@@ -17,15 +17,22 @@ use std::sync::{Arc, Mutex};
 /// Result of a background price update (written by the worker thread, read by the UI).
 type PriceJob = Arc<Mutex<Option<Result<std::collections::HashMap<String, i64>, String>>>>;
 
+/// Whose statistics the screens show.
+#[derive(PartialEq, Clone)]
+enum ViewChar {
+    /// The character that is logged in now (or the last one used).
+    Auto,
+    All,
+    Name(String),
+}
+
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Today,
     Dashboard,
-    Zones,
     Loot,
     Trade,
     Pvp,
-    Storage,
     Gathering,
     Pve,
     Fishing,
@@ -38,9 +45,7 @@ mod chrome;
 mod dashboard;
 mod loot;
 mod pvp;
-mod storage;
 mod trade;
-mod zones;
 impl Tab {
     /// Tabs that only make sense while the game is running.
     fn needs_game(self) -> bool {
@@ -55,6 +60,8 @@ mod routeplan;
 mod splash;
 pub use splash::SPLASH_SIZE;
 mod pve;
+mod backup;
+mod history;
 mod tabs;
 mod windows;
 
@@ -62,6 +69,8 @@ pub struct App {
     pub tracker: Arc<Mutex<Tracker>>,
     pub capture: Arc<Capture>,
     pub settings: Settings,
+    /// Text size while the slider is being dragged (applied on release).
+    zoom_edit: f32,
     pub data_dir: PathBuf,
     pub tab_settings_path: PathBuf,
     tab: Tab,
@@ -83,6 +92,14 @@ pub struct App {
     route_filter: [String; 2],
     route_mode: u8,
     route_overlay: bool,
+    /// Route always starts from the zone you are in now (like a car navigator).
+    route_follow: bool,
+    /// Backup file typed or chosen for a restore, and the "I understand" tick.
+    restore_path: String,
+    restore_confirm: bool,
+    view_char: ViewChar,
+    /// Last open-world zone the player was in (dungeons and islands do not change it).
+    route_here: Option<usize>,
     splash: Option<std::time::Instant>,
     splash_done: Option<std::time::Instant>,
     splash_tex: Option<egui::TextureHandle>,
@@ -125,7 +142,7 @@ impl App {
     pub fn new(tracker: Arc<Mutex<Tracker>>, capture: Arc<Capture>, settings: Settings, data_dir: PathBuf) -> Self {
         let tab_settings_path = data_dir.join("settings.ini");
         let pal = theme::palette(settings.theme, settings.accent, settings.opacity);
-        Self { tracker, capture, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
+        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -233,7 +250,7 @@ impl eframe::App for App {
             self.alert_banner(ui, p, lang);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                for (tab, key) in [(Tab::Today, K::Today), (Tab::Dashboard, K::Dashboard), (Tab::Zones, K::Zones), (Tab::Loot, K::Loot), (Tab::Trade, K::Trade), (Tab::Pvp, K::Pvp), (Tab::Storage, K::Storage), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
+                for (tab, key) in [(Tab::Today, K::Today), (Tab::Dashboard, K::Dashboard), (Tab::Loot, K::Loot), (Tab::Trade, K::Trade), (Tab::Pvp, K::Pvp), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
                     let sel = self.tab == tab;
                     let label = RichText::new(t(lang, key)).strong().color(if sel { p.accent_text } else { p.text });
                     let btn = egui::Button::new(label).fill(if sel { p.accent } else { p.card });
@@ -248,11 +265,9 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Today => self.today(ui, p, lang),
                 Tab::Dashboard => self.dashboard(ui, p, lang),
-                Tab::Zones => self.zones_tab(ui, p, lang),
                 Tab::Loot => self.loot_tab(ui, p, lang),
                 Tab::Trade => self.trade_tab(ui, p, lang),
                 Tab::Pvp => self.pvp_tab(ui, p, lang),
-                Tab::Storage => self.storage_tab(ui, p, lang),
                 Tab::Gathering => self.gathering(ui, p, lang),
                 Tab::Pve => self.pve(ui, p, lang),
                 Tab::Fishing => self.fishing(ui, p, lang),

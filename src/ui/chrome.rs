@@ -56,6 +56,10 @@ impl App {
                     }
                     ui.close();
                 }
+                if ui.button(t(lang, K::Backup)).clicked() {
+                    self.tab = Tab::Settings;
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button(t(lang, K::Exit)).clicked() {
                     self.quitting = true;
@@ -98,10 +102,7 @@ impl App {
                     ui.radio_value(&mut self.settings.accent, a, t(lang, name));
                 }
                 ui.separator();
-                ui.label(t(lang, K::Opacity));
-                ui.add(egui::Slider::new(&mut self.settings.opacity, 0.35..=1.0).show_value(false));
-                ui.label(t(lang, K::TextSize));
-                ui.add(egui::Slider::new(&mut self.settings.zoom, 0.8..=1.5).show_value(false));
+                self.appearance_sliders(ui, lang);
                 ui.separator();
                 if ui.button(t(lang, K::ResetLayout)).clicked() {
                     let d = Settings::default();
@@ -155,15 +156,36 @@ impl App {
         let now = chrono::Utc::now().timestamp();
         let last = self.capture.last_packet.load(Ordering::Relaxed);
         let live = self.capture.sources > 0 && now - last < 30;
-        let (character, server) = {
+        let (character, server, known) = {
             let tr = self.tr();
-            (tr.character.clone(), self.capture.server.lock().ok().and_then(|s| s.clone()))
+            (tr.character.clone(), self.capture.server.lock().ok().and_then(|s| s.clone()), tr.db().characters())
         };
+        // every screen shows the statistics of one character (or of all)
+        let filter = match &self.view_char {
+            ViewChar::Auto => character.clone().filter(|c| c != "Unknown").or_else(|| known.iter().find(|c| c.as_str() != "Unknown").cloned()),
+            ViewChar::All => None,
+            ViewChar::Name(n) => Some(n.clone()),
+        };
+        self.tr().db().set_view(filter.clone());
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Albion Gobbler").size(26.0).strong().color(p.accent));
                 ui.label(RichText::new(date_long(lang, Local::now().date_naive())).color(p.weak));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t(lang, K::StatsOf)).small().color(p.weak));
+                    let shown = match &self.view_char {
+                        ViewChar::All => t(lang, K::AllChars).to_string(),
+                        _ => filter.clone().unwrap_or_else(|| t(lang, K::AllChars).to_string()),
+                    };
+                    egui::ComboBox::from_id_salt("view_char").selected_text(shown).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.view_char, ViewChar::Auto, t(lang, K::CharAuto));
+                        ui.selectable_value(&mut self.view_char, ViewChar::All, t(lang, K::AllChars));
+                        for c in &known {
+                            ui.selectable_value(&mut self.view_char, ViewChar::Name(c.clone()), c);
+                        }
+                    });
+                });
             });
             // Corner badge: player name + game server, once data is being captured.
             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {

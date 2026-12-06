@@ -82,65 +82,10 @@ impl App {
     }
 
 
-    pub(super) fn history(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
-        let days = self.tr().db().last_days(30).unwrap_or_default();
-        let max = days.iter().map(|(_, g, s)| (*g).max(*s)).max().unwrap_or(0).max(1) as f32;
-        let total_g: i64 = days.iter().map(|d| d.1).sum();
-        let total_s: i64 = days.iter().map(|d| d.2).sum();
-
-        card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Last30)).strong());
-            ui.add_space(6.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 140.0), Sense::hover());
-            let painter = ui.painter_at(rect);
-            let slot = rect.width() / days.len().max(1) as f32;
-            for (i, (_, g, s)) in days.iter().enumerate() {
-                let x0 = rect.left() + i as f32 * slot + slot * 0.1;
-                let w = slot * 0.4;
-                for (j, (v, c)) in [(*g, p.good), (*s, p.bad)].into_iter().enumerate() {
-                    let h = (v as f32 / max * (rect.height() - 6.0)).max(if v > 0 { 2.0 } else { 0.0 });
-                    let r = egui::Rect::from_min_max(
-                        egui::pos2(x0 + j as f32 * w, rect.bottom() - h),
-                        egui::pos2(x0 + (j as f32 + 1.0) * w - 1.0, rect.bottom()),
-                    );
-                    painter.rect_filled(r, CornerRadius::same(2), c);
-                }
-            }
-            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.card_border));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} +{}", t(lang, K::Total), n(total_g))).color(p.good));
-                ui.label(RichText::new(format!("-{}", n(total_s))).color(p.bad));
-                ui.label(RichText::new(signed(total_g - total_s)).strong());
-            });
-        });
-        ui.add_space(8.0);
-
-        card(ui, &p, |ui| {
-            if total_g == 0 && total_s == 0 {
-                ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
-                return;
-            }
-            egui::Grid::new("hist").striped(true).num_columns(4).spacing([28.0, 6.0]).show(ui, |ui| {
-                ui.label(RichText::new(t(lang, K::Day)).color(p.weak).small());
-                ui.label(RichText::new("+").color(p.weak).small());
-                ui.label(RichText::new("-").color(p.weak).small());
-                ui.label(RichText::new(t(lang, K::Net)).color(p.weak).small());
-                ui.end_row();
-                for (d, g, s) in days.iter().rev().filter(|(_, g, s)| *g > 0 || *s > 0) {
-                    ui.label(d.format("%d.%m.%Y").to_string());
-                    ui.label(RichText::new(format!("+{}", n(*g))).color(p.good));
-                    ui.label(RichText::new(format!("-{}", n(*s))).color(p.bad));
-                    let net = g - s;
-                    ui.label(RichText::new(signed(net)).strong().color(if net >= 0 { p.good } else { p.bad }));
-                    ui.end_row();
-                }
-            });
-        });
-    }
-
-
     pub(super) fn settings_tab(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
+        // backup and restore (the import of your data) first, so it is easy to find
+        card(ui, &p, |ui| self.backup_section(ui, p, lang));
+        ui.add_space(8.0);
         self.game_card(ui, p, lang);
         ui.add_space(8.0);
         self.behavior_card(ui, p, lang);
@@ -181,12 +126,8 @@ impl App {
                 });
                 ui.end_row();
 
-                ui.label(t(lang, K::Opacity));
-                ui.add(egui::Slider::new(&mut self.settings.opacity, 0.35..=1.0).show_value(false));
-                ui.end_row();
-
-                ui.label(t(lang, K::TextSize));
-                ui.add(egui::Slider::new(&mut self.settings.zoom, 0.8..=1.5).show_value(false));
+                ui.label("");
+                ui.vertical(|ui| self.appearance_sliders(ui, lang));
                 ui.end_row();
             });
         });
@@ -234,9 +175,7 @@ impl App {
     pub(super) fn export(&mut self, fmt: ExportFormat, lang: Lang) {
         let path = self.data_dir.join(format!("albion-gobbler-export.{}", fmt.ext()));
         let res = self
-            .tracker
-            .lock()
-            .unwrap()
+            .tr()
             .db()
             .all_changes()
             .map_err(std::io::Error::other)
@@ -249,6 +188,30 @@ impl App {
             Err(e) => {
                 log::error(format!("Export failed: {e}"));
                 format!("{}: {e}", t(lang, K::ExportFailed))
+            }
+        });
+    }
+}
+
+impl App {
+    /// Transparency and text size sliders with the value shown in percent and a reset button.
+    /// The text size is applied when the slider is released, because resizing the whole window
+    /// while it is dragged makes the slider run away from the mouse.
+    pub(super) fn appearance_sliders(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0} %", v * 100.0);
+        let parse = |s: &str| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0);
+        ui.spacing_mut().slider_width = 170.0;
+
+        ui.label(t(lang, K::Opacity));
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut self.settings.opacity, 0.35..=1.0).custom_formatter(pct).custom_parser(parse));
+        });
+
+        ui.label(t(lang, K::TextSize));
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::Slider::new(&mut self.zoom_edit, 0.8..=1.5).custom_formatter(pct).custom_parser(parse));
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                self.settings.zoom = self.zoom_edit;
             }
         });
     }

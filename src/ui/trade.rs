@@ -14,7 +14,9 @@ impl App {
             let tr = self.tr();
             (tr.db().day_trades(today).unwrap_or_default(), tr.db().trade_days(14).unwrap_or_default())
         };
-        let sold: i64 = rows.iter().filter(|r| r.kind == "sold").map(|r| r.total).sum();
+        let tax = self.settings.trade_tax;
+        let net = |v: i64| v - v * tax / 100;
+        let sold: i64 = rows.iter().filter(|r| r.kind == "sold").map(|r| net(r.total)).sum();
         let bought: i64 = rows.iter().filter(|r| r.kind == "bought").map(|r| r.total).sum();
 
         card(ui, &p, |ui| {
@@ -29,6 +31,10 @@ impl App {
                 ui.label(RichText::new(format!("{}: {}", t(lang, K::Net), signed(sold - bought))).strong());
             });
             ui.label(RichText::new(t(lang, K::TradeNote)).small().color(p.weak));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t(lang, K::TradeTax)).small());
+                ui.add(egui::DragValue::new(&mut self.settings.trade_tax).range(0..=50).suffix(" %"));
+            });
             ui.add_space(6.0);
             if rows.is_empty() {
                 ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
@@ -45,8 +51,9 @@ impl App {
                         ui.label(RichText::new(label).color(color));
                         ui.label(item_name(lang, &r.item));
                         ui.label(format!("x {}", n(r.qty)));
-                        ui.label(n(r.total / r.qty.max(1)));
-                        ui.label(RichText::new(n(r.total)).strong());
+                        let total = if r.kind == "sold" { net(r.total) } else { r.total };
+                        ui.label(n(total / r.qty.max(1)));
+                        ui.label(RichText::new(n(total)).strong());
                         ui.end_row();
                     }
                 });
@@ -64,6 +71,7 @@ impl App {
                     ui.end_row();
                     for (d, s, b) in &days {
                         ui.label(date_long(lang, *d));
+                        let s = &net(*s);
                         ui.label(RichText::new(n(*s)).color(p.good));
                         ui.label(RichText::new(n(*b)).color(p.bad));
                         ui.label(RichText::new(signed(s - b)).strong());

@@ -173,19 +173,21 @@ impl App {
             ui.add_space(8.0);
             card(ui, &p, |ui| {
                 ui.label(RichText::new(t(lang, K::FishByDay)).strong());
-                egui::Grid::new("fish_days").striped(true).num_columns(4).spacing([20.0, 4.0]).show(ui, |ui| {
-                    for h in [K::Day, K::FishCaught, K::FishLost, K::SubTotal] {
-                        ui.label(RichText::new(t(lang, h)).color(p.weak).small());
-                    }
-                    ui.end_row();
-                    for (day, caught, lost_n, val) in &days {
-                        ui.label(date_long(lang, *day));
-                        ui.label(RichText::new(n(*caught)).strong());
-                        ui.label(RichText::new(n(*lost_n)).color(p.bad));
-                        ui.label(n(*val));
-                        ui.end_row();
-                    }
-                });
+                // one collapsible block per day: totals in the title, the fish of that day inside
+                for (day, caught, lost_n, val) in &days {
+                    let title = format!("{}   -   {} {}   {} {}   {} {}", date_long(lang, *day), t(lang, K::FishCaught), n(*caught), t(lang, K::FishLost), n(*lost_n), t(lang, K::SubTotal), n(*val));
+                    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(format!("fday_{day}")).show(ui, |ui| {
+                        let raw_day = self.tr().db().day_fish(*day).unwrap_or_default();
+                        let raw_day3: Vec<(i64, i64, Option<i64>)> = raw_day.iter().map(|&(i, q)| (i, q, None)).collect();
+                        let day_lines = lines(lang, &raw_day3, &price_map, false);
+                        if day_lines.is_empty() {
+                            ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
+                        } else {
+                            let mut unused: Vec<(String, i64)> = Vec::new();
+                            self.loot_table(ui, p, lang, &format!("fishday_{day}"), &day_lines, false, &mut unused);
+                        }
+                    });
+                }
             });
         }
 

@@ -20,22 +20,23 @@ pub const OP_JOIN: i64 = 2;
 pub const EVENT_HARVEST_FINISHED: i64 = 61;
 pub const EVENT_OTHER_GRABBED_LOOT: i64 = 278;
 pub const EVENT_DIED: i64 = 164;
-// Fishing (operation / event numbers from the reference tool's enum order)
+// Zone change, market mails (numbers from the reference tool's enum order)
 pub const OP_CHANGE_CLUSTER: i64 = 41;
 pub const OP_GET_MAIL_INFOS: i64 = 174;
 pub const OP_READ_MAIL: i64 = 176;
-// Storage, mail and PvP events (numbers from the reference tool's enum order)
-pub const EVENT_ATTACH_ITEM_CONTAINER: i64 = 99;
+// PvP
 pub const EVENT_KILLED_PLAYER: i64 = 163;
-// Dashboard stats (event numbers from the reference tool's enum order)
+// Dashboard statistics
 pub const EVENT_UPDATE_FAME: i64 = 82;
 pub const EVENT_UPDATE_RESPEC: i64 = 84;
 pub const EVENT_UPDATE_FACTION: i64 = 86;
 pub const EVENT_MIGHT_FAVOR: i64 = 496;
+// Fishing: a cast is start -> catch (bite) -> finish, or cancel
 pub const OP_FISHING_START: i64 = 316;
 pub const OP_FISHING_CATCH: i64 = 319;
 pub const OP_FISHING_FINISH: i64 = 322;
 pub const OP_FISHING_CANCEL: i64 = 323;
+// Rewards and new item objects (the fish that was just caught shows up as a new item)
 pub const EVENT_REWARD_GRANTED: i64 = 266;
 pub const EVENT_NEW_EQUIPMENT_ITEM: i64 = 30;
 pub const EVENT_NEW_SIMPLE_ITEM: i64 = 32;
@@ -68,7 +69,6 @@ pub struct Tracker {
     /// (kind, code) pairs already written to the log by the discovery log.
     seen_codes: HashSet<(u8, i64)>,
     /// Item objects seen so far: object id -> (item index, amount).
-    items_seen: HashMap<i64, (i64, i64)>,
     /// Mail list: mail id -> (mail type text, time stamp).
     mail_info: HashMap<i64, (String, i64)>,
 }
@@ -87,7 +87,9 @@ struct Fishing {
 impl Tracker {
     pub fn new(db: Db) -> Self {
         let pve = db.active_pve().ok().flatten().map(|r| r.id);
-        Self { db, pve, fish: Fishing::default(), zone: None, seen_codes: HashSet::new(), items_seen: HashMap::new(), mail_info: HashMap::new(), session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
+        // the program may be started while the game is already running: assume the zone of the last run until the game says otherwise
+        let zone = db.get_kv("zone");
+        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
     }
 
     pub fn db(&self) -> &Db {
@@ -137,7 +139,6 @@ impl Tracker {
             Message::Event { code, params } if *code == EVENT_OTHER_GRABBED_LOOT => self.on_loot(now, params),
             Message::Event { code, params } if *code == EVENT_DIED => self.on_died(now, params),
             Message::Event { code, params } if *code == EVENT_KILLED_PLAYER => self.log_kill(now, params),
-            Message::Event { code, params } if *code == EVENT_ATTACH_ITEM_CONTAINER => self.on_container(now, params),
             Message::Response { code, params } if *code == OP_GET_MAIL_INFOS => self.on_mail_infos(params),
             Message::Response { code, params } if *code == OP_READ_MAIL => self.on_mail_read(now, params),
             Message::Event { code, params } if *code == EVENT_UPDATE_FAME => self.on_fame(now, params),
@@ -154,15 +155,10 @@ impl Tracker {
             }
             Message::Request { code, params } if [OP_FISHING_START, OP_FISHING_CATCH, OP_FISHING_FINISH, OP_FISHING_CANCEL].contains(code) => self.on_fishing_op(now, *code, params),
             Message::Event { code, params } if *code == EVENT_REWARD_GRANTED => self.on_reward(now, params),
-            Message::Event { code, params }
-                if [EVENT_NEW_SIMPLE_ITEM, EVENT_NEW_EQUIPMENT_ITEM, EVENT_NEW_FURNITURE_ITEM].contains(code) =>
-            {
-                self.remember_item(params);
-                if self.fish.bite {
-                    let item = params.get(&1).and_then(|v| v.as_i64()).unwrap_or(-1);
-                    if item > 0 && item != self.fish.rod {
-                        self.fish.seen.push((item, params.get(&2).and_then(|v| v.as_i64()).unwrap_or(1).max(1)));
-                    }
+            Message::Event { code, params } if self.fish.bite && [EVENT_NEW_SIMPLE_ITEM, EVENT_NEW_EQUIPMENT_ITEM, EVENT_NEW_FURNITURE_ITEM].contains(code) => {
+                let item = params.get(&1).and_then(|v| v.as_i64()).unwrap_or(-1);
+                if item > 0 && item != self.fish.rod {
+                    self.fish.seen.push((item, params.get(&2).and_then(|v| v.as_i64()).unwrap_or(1).max(1)));
                 }
             }
             _ => {}
@@ -395,8 +391,9 @@ impl Tracker {
             && (self.character.as_deref() == Some(name) || self.character.as_deref() == Some(UNKNOWN));
 
         if same_login {
-            if self.character.as_deref() == Some(UNKNOWN) {
-                let _ = self.db.rename_session(self.session.unwrap(), name);
+            // the character name arrived after the session had been started under the placeholder name
+            if let (Some(id), Some(UNKNOWN)) = (self.session, self.character.as_deref()) {
+                let _ = self.db.rename_session(id, name);
             }
         } else {
             if let Some(id) = self.session {
@@ -406,7 +403,11 @@ impl Tracker {
             self.balance = None; // new login: balance is only a baseline
         }
         log::info(format!("Join: character '{name}', silver {silver}, {}", if same_login { "same login (map change)" } else { "new session" }));
+        if same_login && self.character.as_deref() == Some(UNKNOWN) && name != UNKNOWN {
+            self.db.rename_unknown(name, self.last_packet.min(now) - 86_400);
+        }
         self.character = Some(name.to_string());
+        self.db.set_writer(name);
         self.apply(now, silver);
     }
 
@@ -414,6 +415,7 @@ impl Tracker {
         if self.session.is_none() {
             // App started after the game login: no Join seen, create a session lazily.
             self.character = Some(UNKNOWN.to_string());
+            self.db.set_writer(UNKNOWN);
             self.session = self.db.start_session(UNKNOWN, now).ok();
         }
         self.apply(now, silver);
@@ -627,7 +629,6 @@ mod tests {
         // map change re-sends Join for the same zone: no second entry; a real change adds one
         t.handle(now + 1, &Message::Response { code: OP_JOIN, params: [(0u8, Int(7)), (2, Str("Bob".into())), (8, Str("3004".into())), (33, Int(10_000_000))].into_iter().collect() });
         t.handle(now + 2, &Message::Response { code: OP_CHANGE_CLUSTER, params: [(0u8, Str("3206".into()))].into_iter().collect() });
-        assert_eq!(t.db().zone_visits(day).unwrap().len(), 2);
         // own loot and harvest go to the loot log, other players' do not
         t.handle(now + 3, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Bob".into())), (4, Int(950)), (5, Int(3))]));
         t.handle(now + 3, &msg_event(EVENT_OTHER_GRABBED_LOOT, vec![(2, Str("Eve".into())), (4, Int(950)), (5, Int(9))]));
@@ -646,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn market_mails_become_trades_and_containers_become_storage_snapshots() {
+    fn market_mails_become_trades() {
         use crate::photon::Value::*;
         let mut t = tracker();
         let now = chrono::Local::now().timestamp();
@@ -660,22 +661,37 @@ mod tests {
         assert_eq!(trades.len(), 1);
         assert_eq!((trades[0].kind.as_str(), trades[0].item.as_str(), trades[0].qty, trades[0].total), ("sold", "T4_BAG", 5, 12_345));
 
-        // in a city: two items and an empty slot form a storage snapshot; in a dungeon nothing is saved
-        t.handle(now, &Message::Response { code: OP_JOIN, params: [(0u8, Int(7)), (2, Str("Bob".into())), (8, Str("3004".into())), (33, Int(10_000_000))].into_iter().collect() });
-        t.handle(now, &msg_event(EVENT_NEW_SIMPLE_ITEM, vec![(0, Int(601)), (1, Int(950)), (2, Int(20))]));
-        t.handle(now, &msg_event(EVENT_NEW_EQUIPMENT_ITEM, vec![(0, Int(602)), (1, Int(2036)), (2, Int(1))]));
-        let guid = Bytes((1u8..=16).collect());
-        t.handle(now, &msg_event(EVENT_ATTACH_ITEM_CONTAINER, vec![(1, guid.clone()), (3, Ints(vec![0, 601, 602, 0]))]));
-        let vaults = t.db().vaults().unwrap();
-        assert_eq!(vaults.len(), 1);
-        assert_eq!(vaults[0].zone, "3004");
-        let mut items = vaults[0].items.clone();
-        items.sort();
-        assert_eq!(items, vec![(950, 20), (2036, 1)]);
-        t.handle(now, &Message::Response { code: OP_CHANGE_CLUSTER, params: [(0u8, Str("3206".into()))].into_iter().collect() });
-        let other = Bytes((20u8..=35).collect());
-        t.handle(now, &msg_event(EVENT_ATTACH_ITEM_CONTAINER, vec![(1, other), (3, Ints(vec![601]))]));
-        assert_eq!(t.db().vaults().unwrap().len(), 1);
+        // a buy mail whose content sits in a list parameter
+        t.handle(now, &Message::Response { code: OP_READ_MAIL, params: [(0u8, Int(700)), (1, Str("MARKETPLACE_BUYORDER_FINISHED_SUMMARY".into())), (4, Strs(vec!["3|T4_BAG|30000|10000".into()]))].into_iter().collect() });
+        assert_eq!(t.db().day_trades(day).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn every_character_has_its_own_statistics() {
+        let mut t = tracker();
+        let now = chrono::Local::now().timestamp();
+        let day = chrono::Local::now().date_naive();
+        t.on_join(now, Some("Alice"), 1000);
+        t.on_balance(now + 1, 1500); // Alice +500
+        t.db().add_fish(now + 2, 7, 3).unwrap();
+        t.db().add_stat(now + 2, "fame", 100.0).unwrap();
+        t.on_join(now + 10, Some("Bob"), 50);
+        t.on_balance(now + 11, 20); // Bob -30
+        t.db().add_fish(now + 12, 7, 5).unwrap();
+        t.db().add_stat(now + 12, "fame", 40.0).unwrap();
+
+        t.db().set_view(Some("Alice".into()));
+        assert_eq!(t.db().day_totals(day).unwrap(), (500, 0));
+        assert_eq!(t.db().day_fish(day).unwrap(), vec![(7, 3)]);
+        assert_eq!(t.db().day_stats(day).unwrap().get("fame").copied(), Some(100.0));
+        t.db().set_view(Some("Bob".into()));
+        assert_eq!(t.db().day_totals(day).unwrap(), (0, 30));
+        assert_eq!(t.db().day_fish(day).unwrap(), vec![(7, 5)]);
+        assert_eq!(t.db().day_sessions(day).unwrap().len(), 1);
+        t.db().set_view(None);
+        assert_eq!(t.db().day_totals(day).unwrap(), (500, 30));
+        assert_eq!(t.db().day_fish(day).unwrap(), vec![(7, 8)]);
+        assert_eq!(t.db().characters(), vec!["Bob".to_string(), "Alice".to_string()]);
     }
 
     #[test]

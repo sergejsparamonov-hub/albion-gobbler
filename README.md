@@ -17,18 +17,18 @@
 | Tab | What it does |
 |---|---|
 | **Today** | Silver gained, spent and net for today, with the sessions of the day. Every login session is saved in a local SQLite database. |
-| **Dashboard** | Today's fame, re-spec points, silver, might, favor, faction points and play time, each with a rate per hour, plus a table of the last days. |
-| **Zones** | Every zone you visit with the time spent, silver, fame and loot value, and a ranking of the best zones per hour. |
+| **Dashboard** | Banner with today's play time and silver, coloured tiles with icons for fame, re-spec points, silver, might, favor and faction points (each with a rate per hour and a bar against your best recent day), charts and a table of the last days. |
 | **Gathering** | Resources you gather (hide, fiber, ore, wood, stone) are logged **automatically** with tier and enchant. You can also add entries by hand. Separate export. |
 | **PvE** | Press *Start*, name your run (dungeon, XP farm, Mists...), and everything you pick up is counted. Estimated loot value, "I got ganked" loss form, net result and result per hour. Finished runs are kept with frozen prices. |
 | **Fishing** | Every catch is recorded automatically (fish name, amount, price) plus fish that got away. Daily totals for the last 30 days. A small always-on-top window shows the latest catches while you fish. |
-| **RoutePlan** | Pick two zones and get the safest route written out zone by zone with exit directions (`Lymhurst -> (exit SE) -> Stagbourne -> ...`), split into stages at every royal city. A small corner window follows you through the zones and warns you if you take a wrong turn. It only guides you, **you** walk the character. |
+| **RoutePlan** | Pick a destination and get the safest, the shortest or a no-red-zone route, written out zone by zone with exit directions (`Lymhurst -> (exit SW) -> Ferndell -> ...`). Routes use the real walking distance between portals. Like a navigator, the route starts from the zone you are in, follows you, and is recalculated after a wrong turn; red and black zones are flagged as not safe. A small corner window shows the next direction. It only guides you, **you** walk the character. |
 | **Loot** | Everything you pick up, harvest or fish each day, valued with market prices. |
-| **Trade** | Your market sales and purchases, read from the market mails you open in the game. |
+| **Trade** | Your market sales (after market tax) and purchases, read from the market mails you open in the game. |
 | **PvP** | Your deaths (who killed you, guild, zone) and your kills; note what you lost. |
-| **Storage** | What was in each bank tab or chest when you last opened it, with the estimated value. |
-| **History** | Past days and sessions. |
-| **Settings** | Language (English, Russian, Latvian), themes and accent colours, transparency, always-on-top, minimize to tray, start with Windows, large-change alerts, export format (CSV, JSON, XML, Excel), path to the game launcher. |
+| **History** | The last 30 days of silver with banner, tiles, a gained/spent chart and a table with the fame of each day. |
+| **Settings** | **Backup and restore** (one file with all your data; use it to move to a new PC), language (English, Russian, Latvian), themes and accent colours, transparency, always-on-top, minimize to tray, start with Windows, large-change alerts, export format (CSV, JSON, XML, Excel), path to the game launcher. |
+
+Every character has its own statistics: choose the current character, all characters or one by name in the header.
 
 The Gathering, PvE, Fishing and RoutePlan tabs are locked while the game is not running (orange status at the top).
 

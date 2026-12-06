@@ -45,13 +45,6 @@ impl Value {
             _ => None,
         }
     }
-    /// A guid (16 bytes) as lower-case hex.
-    pub fn as_guid(&self) -> Option<String> {
-        match self {
-            Value::Bytes(b) if b.len() == 16 => Some(b.iter().map(|x| format!("{x:02x}")).collect()),
-            _ => None,
-        }
-    }
 }
 
 pub type Params = HashMap<u8, Value>;
@@ -478,10 +471,10 @@ impl PhotonParser {
             a.left -= 1;
             a.data[foff as usize..foff as usize + body.len()].copy_from_slice(body);
         }
-        if a.left == 0 {
-            let done = self.fragments.remove(&key).unwrap();
-            reliable(&done.data, on_message);
-        }
+        if a.left == 0
+            && let Some(done) = self.fragments.remove(&key) {
+                reliable(&done.data, on_message);
+            }
     }
 }
 

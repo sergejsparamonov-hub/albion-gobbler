@@ -19,6 +19,8 @@ pub struct Zone {
     pub danger: Danger,
     /// Neighbour zone index and the map direction of the exit that leads there (N, NE, E, SE, S, SW, W, NW).
     pub nbrs: Vec<(usize, &'static str)>,
+    /// Position of each of those exits inside the zone (map units from the zone centre), same order as `nbrs`.
+    pub exit_pos: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +39,18 @@ pub fn zones() -> &'static [Zone] {
         let rows: Vec<Vec<&'static str>> = include_str!("../zones.tsv").lines().map(|l| l.split('\t').collect()).filter(|f: &Vec<&str>| f.len() >= 4).collect();
         let index: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, f)| (f[0], i)).collect();
         rows.iter()
-            .map(|f| Zone {
+            .map(|f| {
+                let ents: Vec<(usize, &'static str, (f32, f32))> = f[3]
+                    .split(',')
+                    .filter_map(|e| {
+                        let mut it = e.split(':');
+                        let (id, dir) = (it.next()?, it.next()?);
+                        let x: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                        let y: f32 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                        Some((*index.get(id)?, dir, (x, y)))
+                    })
+                    .collect();
+                Zone {
                 id: f[0],
                 name: f[1],
                 danger: match f[2] {
@@ -46,13 +59,9 @@ pub fn zones() -> &'static [Zone] {
                     "K" => Danger::Black,
                     _ => Danger::Blue,
                 },
-                nbrs: f[3]
-                    .split(',')
-                    .filter_map(|e| {
-                        let (id, dir) = e.split_once(':')?;
-                        Some((*index.get(id)?, dir))
-                    })
-                    .collect(),
+                nbrs: ents.iter().map(|e| (e.0, e.1)).collect(),
+                exit_pos: ents.iter().map(|e| e.2).collect(),
+                }
             })
             .collect()
     })
@@ -79,6 +88,7 @@ pub fn zone_label(id: &str) -> String {
         Some("ISLAND") => "Island".into(),
         Some("HIDEOUT") => "Hideout".into(),
         Some("MISTS") => "Mists".into(),
+        Some("EXPEDITION") => "Expedition".into(),
         Some("RANDOMDUNGEON") => "Dungeon".into(),
         _ => id.to_string(),
     }
@@ -93,57 +103,101 @@ pub fn exit_dir(from: usize, to: usize) -> &'static str {
     zones()[from].nbrs.iter().find(|(v, _)| *v == to).map(|(_, d)| *d).unwrap_or("")
 }
 
-fn cost(d: Danger, mode: Mode) -> Option<u32> {
+/// Extra cost of every zone change (loading screen, standing at the portal), in map units.
+const PORTAL_COST: f32 = 40.0;
+
+/// Where you stand when you enter zone `u` from `prev` (the exit that leads back to `prev`), or the zone centre.
+fn entry_pos(u: usize, prev: Option<usize>) -> (f32, f32) {
+    let z = &zones()[u];
+    prev.and_then(|p| z.nbrs.iter().position(|(v, _)| *v == p)).map(|k| z.exit_pos[k]).unwrap_or((0.0, 0.0))
+}
+
+/// Walking distance through zone `u` from the portal you came in by to the portal that leads to `next`.
+fn crossing(u: usize, prev: Option<usize>, next: usize) -> f32 {
+    let z = &zones()[u];
+    let (a, b) = (entry_pos(u, prev), z.nbrs.iter().position(|(v, _)| *v == next).map(|k| z.exit_pos[k]).unwrap_or((0.0, 0.0)));
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+/// How much one unit of walking in a zone of this danger colour "costs" in each mode (None = never enter).
+fn weight(d: Danger, mode: Mode) -> Option<f32> {
     match mode {
-        Mode::Shortest => Some(1),
+        Mode::Shortest => Some(1.0),
         Mode::Safest => Some(match d {
-            Danger::Blue => 1,
-            Danger::Yellow => 4,
-            Danger::Red => 40,
-            Danger::Black => 120,
+            Danger::Blue => 1.0,
+            Danger::Yellow => 3.0,
+            Danger::Red => 25.0,
+            Danger::Black => 60.0,
         }),
         Mode::NoRedBlack => match d {
-            Danger::Blue => Some(1),
-            Danger::Yellow => Some(2),
+            Danger::Blue => Some(1.0),
+            Danger::Yellow => Some(1.5),
             _ => None,
         },
     }
 }
 
+/// Real walking length of a route in map units: the distance between the portals inside every zone on the way.
+/// `came_from` is the zone you entered the first zone from (None = you start in the middle of it).
+pub fn length(path: &[usize], came_from: Option<usize>) -> u32 {
+    let mut total = 0.0;
+    for k in 0..path.len().saturating_sub(1) {
+        let prev = if k == 0 { came_from } else { Some(path[k - 1]) };
+        total += crossing(path[k], prev, path[k + 1]) + PORTAL_COST;
+    }
+    total.round() as u32
+}
+
 /// Cheapest route from `from` to `to` (both included), or None when there is none.
-pub fn find(from: usize, to: usize, mode: Mode) -> Option<Vec<usize>> {
+/// The cost of crossing a zone is the walking distance between the portal you enter by and the portal you leave by,
+/// weighted by the zone's danger colour, so a route over a few small zones beats one over a few huge ones.
+/// `came_from` is the zone you arrived in `from` from (use it to recalculate after a wrong turn).
+pub fn find(from: usize, to: usize, mode: Mode, came_from: Option<usize>) -> Option<Vec<usize>> {
     let z = zones();
-    let mut dist = vec![u32::MAX; z.len()];
-    let mut prev = vec![usize::MAX; z.len()];
+    if from == to {
+        return Some(vec![from]);
+    }
+    // state = (zone, zone we came from): the cost of leaving a zone depends on the portal we entered by
+    type State = (usize, usize);
+    const NONE: usize = usize::MAX;
+    let mut dist: HashMap<State, u32> = HashMap::new();
+    let mut prev: HashMap<State, State> = HashMap::new();
     let mut heap = BinaryHeap::new();
-    dist[from] = 0;
-    heap.push(Reverse((0u32, from)));
-    while let Some(Reverse((d, u))) = heap.pop() {
-        if u == to {
-            break;
-        }
-        if d > dist[u] {
+    let start = (from, came_from.unwrap_or(NONE));
+    dist.insert(start, 0);
+    heap.push(Reverse((0u32, start)));
+    let mut end: Option<State> = None;
+    while let Some(Reverse((d, st))) = heap.pop() {
+        if dist.get(&st).is_some_and(|&b| d > b) {
             continue;
         }
+        let (u, p) = st;
+        if u == to {
+            end = Some(st);
+            break;
+        }
+        let Some(w) = weight(z[u].danger, mode).or(if u == from { Some(1.0) } else { None }) else { continue };
+        let pv = if p == NONE { None } else { Some(p) };
         for &(v, _) in &z[u].nbrs {
-            let step = if v == to { Some(1) } else { cost(z[v].danger, mode) };
-            let Some(step) = step else { continue };
+            // the end is always allowed, even when it is a red or black zone
+            if v != to && weight(z[v].danger, mode).is_none() {
+                continue;
+            }
+            let step = ((crossing(u, pv, v) + PORTAL_COST) * w).round().max(1.0) as u32;
+            let ns = (v, u);
             let nd = d + step;
-            if nd < dist[v] {
-                dist[v] = nd;
-                prev[v] = u;
-                heap.push(Reverse((nd, v)));
+            if dist.get(&ns).is_none_or(|&b| nd < b) {
+                dist.insert(ns, nd);
+                prev.insert(ns, st);
+                heap.push(Reverse((nd, ns)));
             }
         }
     }
-    if dist[to] == u32::MAX {
-        return None;
-    }
-    let mut path = vec![to];
-    let mut u = to;
-    while u != from {
-        u = prev[u];
-        path.push(u);
+    let mut cur = end?;
+    let mut path = vec![cur.0];
+    while cur != start {
+        cur = *prev.get(&cur)?;
+        path.push(cur.0);
     }
     path.reverse();
     Some(path)
@@ -163,7 +217,7 @@ mod tests {
     #[test]
     fn martlock_to_thetford_is_all_safe() {
         let (a, b) = (city_index("Martlock").unwrap(), city_index("Thetford").unwrap());
-        let p = find(a, b, Mode::Safest).unwrap();
+        let p = find(a, b, Mode::Safest, None).unwrap();
         assert!(p.iter().all(|&i| zones()[i].danger == Danger::Blue));
         assert_eq!(p.first(), Some(&a));
         assert_eq!(p.last(), Some(&b));
@@ -179,11 +233,22 @@ mod tests {
     #[test]
     fn avoid_mode_never_enters_red_or_black() {
         let (a, b) = (city_index("Martlock").unwrap(), city_index("Lymhurst").unwrap());
-        let safest = find(a, b, Mode::Safest).unwrap();
-        let short = find(a, b, Mode::Shortest).unwrap();
-        assert!(short.len() <= safest.len());
-        if let Some(p) = find(a, b, Mode::NoRedBlack) {
+        let safest = find(a, b, Mode::Safest, None).unwrap();
+        let short = find(a, b, Mode::Shortest, None).unwrap();
+        assert!(length(&short, None) <= length(&safest, None));
+        if let Some(p) = find(a, b, Mode::NoRedBlack, None) {
             assert!(p[1..p.len() - 1].iter().all(|&i| matches!(zones()[i].danger, Danger::Blue | Danger::Yellow)));
         }
+    }
+
+    #[test]
+    fn route_uses_portal_distances_and_recalculates_from_a_wrong_turn() {
+        let (a, b) = (city_index("Martlock").unwrap(), city_index("Thetford").unwrap());
+        let p = find(a, b, Mode::Shortest, None).unwrap();
+        assert!(length(&p, None) > 0);
+        // wrong turn: from the second zone of the route the new route must start there and still end at the target
+        let q = find(p[1], b, Mode::Safest, Some(a)).unwrap();
+        assert_eq!((q[0], *q.last().unwrap()), (p[1], b));
+        assert_eq!(find(a, a, Mode::Safest, None), Some(vec![a]));
     }
 }
