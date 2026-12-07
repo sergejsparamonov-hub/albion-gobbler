@@ -1,6 +1,7 @@
 //! Backup and restore of all program data (statistics, history, prices and settings) in one file.
 
 use super::*;
+use super::dashboard::{section_title, Icon, MINT};
 use std::path::PathBuf;
 
 /// Where backups are written: the Documents folder, so the file is easy to find and copy to a USB stick.
@@ -25,7 +26,7 @@ fn backups_in(dir: &std::path::Path) -> Vec<PathBuf> {
 impl App {
     pub(super) fn backup_section(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
         let dir = backup_dir(&self.data_dir);
-        ui.label(RichText::new(t(lang, K::Backup)).strong().size(16.0));
+        section_title(ui, Icon::Up, MINT, t(lang, K::Backup));
         ui.label(RichText::new(t(lang, K::BackupHint)).small().color(p.weak));
         ui.horizontal(|ui| {
             if ui.button(t(lang, K::BackupNow)).clicked() {

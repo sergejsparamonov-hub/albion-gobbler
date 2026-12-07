@@ -1,5 +1,14 @@
 # Changes log
 
+## 1.2.0 - 2026-12-07
+Market price compare in the Trade tab, a new look for every tab, and fixes for starting the program inside a running game.
+- Trade has a new market compare: choose a category, tier, enchantment and quality, search by name and pick an item. It shows the city where it is cheapest to buy, the city where it sells highest, the profit per item after tax, an instant sale to a buy order, and a table of all cities (including the Black Market) with bars and the age of each price. Prices come from the Albion Data Project and are loaded only when you ask.
+- Trade: sales whose mails were taken without opening are now counted from the silver you receive (item names are unknown for them). Open the mail in the game to also get the item, quantity and price.
+- Today, Loot, PvP, Gathering, PvE, Fishing, RoutePlan and Settings got the Dashboard look: coloured banner with an icon, tiles with bars, headings with icons. New icons: skull, leaf, fish, compass and gear.
+- The log panel is coloured: dim time, level badge, silver gains in green, spending in red, trades in gold, mail in violet, zone changes in blue.
+- Starting the program inside a running game no longer saves your data as "Unknown": the character of your last login is used until the game confirms the name, and a hint is shown in the header. If it was a different character, the data is moved to the right one automatically.
+- Data saved as "Unknown" is shown for the character you are viewing.
+
 ## 1.1.0 - 2026-12-06
 Per-character statistics, backup and restore, a navigator-style route planner and a new look for the Dashboard and History.
 - Every character has its own statistics. A new "Statistics of" box in the header chooses the current character, all characters, or one by name; all tabs follow it. Existing data is assigned to the right character automatically.

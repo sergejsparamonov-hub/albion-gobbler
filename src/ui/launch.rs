@@ -1,6 +1,7 @@
 //! Launch Albion Online, game status card, autostart and behaviour settings.
 
 use super::*;
+use super::dashboard::{section_title, Icon, GOLD, MINT};
 
 impl App {
 
@@ -45,8 +46,7 @@ impl App {
 
     pub(super) fn game_card(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::GameSection)).strong());
-            ui.add_space(6.0);
+            section_title(ui, Icon::Flag, MINT, t(lang, K::GameSection));
             ui.label(RichText::new(t(lang, K::GamePath)).color(p.weak).small());
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 100.0).max(100.0);
@@ -87,8 +87,7 @@ impl App {
 
     pub(super) fn behavior_card(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Behavior)).strong());
-            ui.add_space(6.0);
+            section_title(ui, Icon::Gear, GOLD, t(lang, K::Behavior));
             ui.checkbox(&mut self.settings.always_on_top, t(lang, K::AlwaysOnTop));
             ui.checkbox(&mut self.settings.minimize_to_tray, t(lang, K::MinimizeToTray));
             ui.checkbox(&mut self.settings.start_with_windows, t(lang, K::StartWithWindows));

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::routes;
+use super::dashboard::{hero, stat_tile, Icon, GOLD, MINT, ROSE};
 
 /// Monsters come as internal names like "@MOB_T5_MOB_EXP_KEEPER_CHIEFTAIN_BOSS": show "T5 Keeper Chieftain Boss".
 fn killer_name(raw: &str) -> String {
@@ -24,19 +25,15 @@ impl App {
         let mut set_loss: Option<(i64, i64)> = None;
         let mut delete: Option<i64> = None;
 
-        card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Pvp)).strong().size(16.0));
-            ui.label(RichText::new(t(lang, K::PvpIntro)).small().color(p.weak));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}: {}", t(lang, K::PvpDeaths), deaths_today)).strong().color(p.bad));
-                ui.add_space(10.0);
-                ui.label(RichText::new(format!("{}: {}", t(lang, K::PvpKills), kills_today)).strong().color(p.good));
-                ui.add_space(10.0);
-                ui.label(RichText::new(format!("{}: {}", t(lang, K::Lost), n(lost_total))).strong());
-            });
+        hero(ui, &p, Icon::Skull, ROSE, t(lang, K::Pvp), t(lang, K::PvpIntro));
+        let all_deaths = rows.iter().filter(|r| r.kind == "death").count() as i64;
+        let last_of = |kind: &str| rows.iter().find(|r| r.kind == kind).map(|r| killer_name(&r.other)).unwrap_or_else(|| "-".into());
+        let share = |v: usize| v as f32 / (deaths_today + kills_today).max(1) as f32;
+        ui.columns(3, |c| {
+            stat_tile(&mut c[0], &p, Icon::Skull, ROSE, t(lang, K::PvpDeaths), deaths_today.to_string(), last_of("death"), share(deaths_today));
+            stat_tile(&mut c[1], &p, Icon::Sword, MINT, t(lang, K::PvpKills), kills_today.to_string(), last_of("kill"), share(kills_today));
+            stat_tile(&mut c[2], &p, Icon::Coin, GOLD, t(lang, K::Lost), n(lost_total), format!("~ {}", n(lost_total / all_deaths.max(1))), if lost_total > 0 { 1.0 } else { 0.0 });
         });
-        ui.add_space(8.0);
         card(ui, &p, |ui| {
             if rows.is_empty() {
                 ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));

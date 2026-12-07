@@ -2,6 +2,7 @@
 //! estimates its value, and you log what you lost if you get ganked.
 
 use super::*;
+use super::dashboard::{hero, stat_tile, Icon, FIRE, GOLD, ROSE, SKY};
 use crate::db::{PveRunRow, PVE_SILVER};
 use crate::{items, prices};
 use std::collections::HashMap;
@@ -138,10 +139,15 @@ impl App {
         let mut delete: Option<i64> = None;
 
         // ---------- control card ----------
+        hero(ui, &p, Icon::Sword, FIRE, t(lang, K::Pve), t(lang, K::PveIntro));
+        let runs_total: i64 = finished.iter().filter_map(|r| r.total).sum();
+        let runs_died = finished.iter().filter(|r| r.died).count();
+        ui.columns(3, |c| {
+            stat_tile(&mut c[0], &p, Icon::Flag, SKY, t(lang, K::RunsHistory), finished.len().to_string(), String::new(), if finished.is_empty() { 0.0 } else { 1.0 });
+            stat_tile(&mut c[1], &p, Icon::Coin, GOLD, t(lang, K::NetResult), signed(runs_total), String::new(), if runs_total > 0 { 1.0 } else { 0.0 });
+            stat_tile(&mut c[2], &p, Icon::Skull, ROSE, t(lang, K::Died), runs_died.to_string(), String::new(), runs_died as f32 / finished.len().max(1) as f32);
+        });
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Pve)).strong().size(16.0));
-            ui.label(RichText::new(t(lang, K::PveIntro)).small().color(p.weak));
-            ui.add_space(8.0);
             match &active {
                 None => {
                     ui.horizontal(|ui| {

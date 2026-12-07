@@ -1,6 +1,7 @@
 //! Gathering tab: manual resource log and its export.
 
 use super::*;
+use super::dashboard::{hero, stat_tile, Icon, GOLD, MINT, SKY};
 
 impl App {
 
@@ -45,9 +46,8 @@ impl App {
         let mut add = false;
         let mut undo = false;
 
+        hero(ui, &p, Icon::Leaf, MINT, t(lang, K::Gathering), t(lang, K::GatherIntro));
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Gathering)).strong());
-            ui.add_space(6.0);
             ui.checkbox(&mut self.settings.auto_gather, t(lang, K::AutoGather));
             if self.settings.auto_gather && self.tr().user_object_id.is_none() {
                 ui.label(RichText::new(t(lang, K::AutoHint)).small().color(p.weak));
@@ -99,6 +99,15 @@ impl App {
         };
 
         ui.add_space(8.0);
+        let today_qty: i64 = totals.iter().map(|t| t.3).sum();
+        let month_qty: i64 = days.iter().map(|d| d.1).sum();
+        let best_day = days.iter().max_by_key(|d| d.1).filter(|d| d.1 > 0);
+        let top = totals.iter().max_by_key(|t| t.3);
+        ui.columns(3, |c| {
+            stat_tile(&mut c[0], &p, Icon::Leaf, MINT, t(lang, K::GatherToday), n(today_qty), date_long(lang, today), if best_day.is_some_and(|d| d.1 > 0) { today_qty as f32 / best_day.map(|d| d.1).unwrap_or(1).max(1) as f32 } else { 0.0 });
+            stat_tile(&mut c[1], &p, Icon::Calendar, SKY, t(lang, K::Last30), n(month_qty), best_day.map(|d| format!("{}: {} ({})", t(lang, K::BestDay), d.0.format("%d.%m"), n(d.1))).unwrap_or_else(|| "-".into()), 1.0);
+            stat_tile(&mut c[2], &p, Icon::Star, GOLD, t(lang, K::Item), top.map(|t| res_label(lang, &t.0)).unwrap_or_else(|| "-".into()), top.map(|t| format!("T{}.{}  x {}", t.1, t.2, n(t.3))).unwrap_or_default(), if today_qty > 0 { top.map(|t| t.3 as f32 / today_qty as f32).unwrap_or(0.0) } else { 0.0 });
+        });
         card(ui, &p, |ui| {
             ui.label(RichText::new(t(lang, K::GatherTotals)).strong());
             ui.add_space(4.0);

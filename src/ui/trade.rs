@@ -9,6 +9,7 @@ fn item_name(lang: Lang, unique: &str) -> String {
 
 impl App {
     pub(super) fn trade_tab(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
+        self.market_section(ui, p, lang);
         let today = Local::now().date_naive();
         let (rows, days) = {
             let tr = self.tr();
@@ -16,7 +17,8 @@ impl App {
         };
         let tax = self.settings.trade_tax;
         let net = |v: i64| v - v * tax / 100;
-        let sold: i64 = rows.iter().filter(|r| r.kind == "sold").map(|r| net(r.total)).sum();
+        // sales with item names are shown after tax; silver counted from unopened mails is already after tax
+        let sold: i64 = rows.iter().map(|r| match r.kind.as_str() { "sold" => net(r.total), "received" => r.total, _ => 0 }).sum();
         let bought: i64 = rows.iter().filter(|r| r.kind == "bought").map(|r| r.total).sum();
 
         card(ui, &p, |ui| {
@@ -46,13 +48,19 @@ impl App {
                     ui.end_row();
                     for r in &rows {
                         let time = chrono::DateTime::from_timestamp(r.ts, 0).map(|d| d.with_timezone(&Local).format("%H:%M").to_string()).unwrap_or_default();
-                        let (label, color) = if r.kind == "sold" { (t(lang, K::TradeSold), p.good) } else { (t(lang, K::TradeBought), p.bad) };
+                        let unknown = r.kind == "received";
+                        let (label, color) = if r.kind != "bought" { (t(lang, K::TradeSold), p.good) } else { (t(lang, K::TradeBought), p.bad) };
                         ui.label(RichText::new(time).color(p.weak));
                         ui.label(RichText::new(label).color(color));
-                        ui.label(item_name(lang, &r.item));
-                        ui.label(format!("x {}", n(r.qty)));
+                        if unknown {
+                            ui.label(RichText::new(t(lang, K::TradeUnknown)).italics().color(p.weak));
+                            ui.label("-");
+                        } else {
+                            ui.label(item_name(lang, &r.item));
+                            ui.label(format!("x {}", n(r.qty)));
+                        }
                         let total = if r.kind == "sold" { net(r.total) } else { r.total };
-                        ui.label(n(total / r.qty.max(1)));
+                        ui.label(if unknown { "-".to_string() } else { n(total / r.qty.max(1)) });
                         ui.label(RichText::new(n(total)).strong());
                         ui.end_row();
                     }
@@ -69,9 +77,9 @@ impl App {
                         ui.label(RichText::new(t(lang, h)).small().color(p.weak));
                     }
                     ui.end_row();
-                    for (d, s, b) in &days {
+                    for (d, s, r, b) in &days {
                         ui.label(date_long(lang, *d));
-                        let s = &net(*s);
+                        let s = &(net(*s) + r);
                         ui.label(RichText::new(n(*s)).color(p.good));
                         ui.label(RichText::new(n(*b)).color(p.bad));
                         ui.label(RichText::new(signed(s - b)).strong());

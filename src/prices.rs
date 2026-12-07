@@ -99,9 +99,83 @@ pub fn fetch(host: &str, names: &[String]) -> Result<HashMap<String, i64>, Strin
     Ok(all)
 }
 
+/// Cities compared on the Trade tab (the Black Market only buys).
+const MARKET_CITIES: &str = "Caerleon,Bridgewatch,Fort%20Sterling,Lymhurst,Martlock,Thetford,Brecilien,Black%20Market";
+
+/// Prices of one item in one city: the lowest sell offer and the highest buy order, with their age in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub city: String,
+    pub sell_min: i64,
+    pub sell_age: Option<i64>,
+    pub buy_max: i64,
+    pub buy_age: Option<i64>,
+}
+
+/// Seconds between an API timestamp ("2026-12-07T20:11:00", UTC) and `now`; None for "never seen".
+fn age_secs(date: &str, now: i64) -> Option<i64> {
+    let ts = chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").ok()?.and_utc().timestamp();
+    (ts > 1_000_000_000).then_some((now - ts).max(0))
+}
+
+/// One quote per city from the API's JSON array (several rows per city when qualities differ).
+pub fn parse_quotes(json: &str, now: i64) -> Result<Vec<Quote>, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let arr = v.as_array().ok_or("unexpected answer")?;
+    let mut by_city: std::collections::BTreeMap<String, Quote> = std::collections::BTreeMap::new();
+    for o in arr {
+        let Some(city) = o["city"].as_str() else { continue };
+        let q = by_city.entry(city.to_string()).or_insert_with(|| Quote { city: city.to_string(), sell_min: 0, sell_age: None, buy_max: 0, buy_age: None });
+        let sell = o["sell_price_min"].as_i64().unwrap_or(0);
+        if sell > 0 && (q.sell_min == 0 || sell < q.sell_min) {
+            q.sell_min = sell;
+            q.sell_age = o["sell_price_min_date"].as_str().and_then(|d| age_secs(d, now));
+        }
+        let buy = o["buy_price_max"].as_i64().unwrap_or(0);
+        if buy > 0 && buy > q.buy_max {
+            q.buy_max = buy;
+            q.buy_age = o["buy_price_max_date"].as_str().and_then(|d| age_secs(d, now));
+        }
+    }
+    Ok(by_city.into_values().filter(|q| q.sell_min > 0 || q.buy_max > 0).collect())
+}
+
+/// Prices of one item in every city (blocking: call from a worker thread). `quality` 0 = all qualities.
+pub fn fetch_item(host: &str, unique: &str, quality: u8, now: i64) -> Result<Vec<Quote>, String> {
+    let mut url = format!("https://{host}/api/v2/stats/prices/{unique}.json?locations={MARKET_CITIES}");
+    if quality > 0 {
+        url.push_str(&format!("&qualities={quality}"));
+    }
+    let mut last = String::from("no answer");
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(attempt * 3));
+        }
+        match get(&url) {
+            Ok((200, body)) => return parse_quotes(&body, now),
+            Ok((code, _)) if code == 429 || code >= 500 => last = format!("server busy (HTTP {code}), try again in a minute"),
+            Ok((code, _)) => return Err(format!("server answered HTTP {code}")),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_per_city() {
+        let j = r#"[{"item_id":"T4_MOUNT_HORSE","city":"Lymhurst","quality":1,"sell_price_min":48000,"sell_price_min_date":"2026-12-07T10:00:00","buy_price_max":40000,"buy_price_max_date":"0001-01-01T00:00:00"},
+                    {"item_id":"T4_MOUNT_HORSE","city":"Martlock","quality":1,"sell_price_min":60000,"sell_price_min_date":"2026-12-07T09:00:00","buy_price_max":0,"buy_price_max_date":"0001-01-01T00:00:00"},
+                    {"item_id":"T4_MOUNT_HORSE","city":"Thetford","quality":1,"sell_price_min":0,"buy_price_max":0}]"#;
+        let now = chrono::NaiveDateTime::parse_from_str("2026-12-07T12:00:00", "%Y-%m-%dT%H:%M:%S").unwrap().and_utc().timestamp();
+        let q = parse_quotes(j, now).unwrap();
+        assert_eq!(q.len(), 2);
+        assert_eq!((q[0].city.as_str(), q[0].sell_min, q[0].sell_age, q[0].buy_max, q[0].buy_age), ("Lymhurst", 48000, Some(7200), 40000, None));
+        assert_eq!(q[1].sell_min, 60000);
+    }
 
     #[test]
     fn median_of_nonzero_sell_prices() {

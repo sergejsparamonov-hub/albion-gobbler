@@ -107,16 +107,17 @@ impl Db {
         rows.collect()
     }
 
-    /// Per day: (day, silver from sales, silver spent on purchases).
-    pub fn trade_days(&self, limit: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64)>> {
+    /// Per day: (day, sales before tax, silver from sales with unknown items (already after tax), purchases).
+    pub fn trade_days(&self, limit: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64, i64)>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT date(Ts,'unixepoch','localtime') AS D,
                     COALESCE(SUM(CASE WHEN Kind='sold' THEN Total END),0),
+                    COALESCE(SUM(CASE WHEN Kind='received' THEN Total END),0),
                     COALESCE(SUM(CASE WHEN Kind='bought' THEN Total END),0)
              FROM Trade WHERE 1=1{} GROUP BY D ORDER BY D DESC LIMIT ?1", self.vc("Character")
         ))?;
-        let rows = st.query_map(params![limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
-        Ok(rows.flatten().filter_map(|(d, s, b)| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok().map(|d| (d, s, b))).collect())
+        let rows = st.query_map(params![limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
+        Ok(rows.flatten().filter_map(|(d, s, r, b)| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok().map(|d| (d, s, r, b))).collect())
     }
 
     // ---------- PvP: deaths and kills ----------

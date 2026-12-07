@@ -50,6 +50,11 @@ pub(super) enum Icon {
     Up,
     Down,
     Calendar,
+    Skull,
+    Leaf,
+    Fish,
+    Compass,
+    Gear,
 }
 
 /// A round badge with a little picture inside, drawn with the painter.
@@ -117,12 +122,86 @@ pub(super) fn draw_icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32
             pt.line_segment([pos2(c.x - k * 0.5, r.top() - k * 0.2), pos2(c.x - k * 0.5, r.top() + k * 0.2)], st);
             pt.line_segment([pos2(c.x + k * 0.5, r.top() - k * 0.2), pos2(c.x + k * 0.5, r.top() + k * 0.2)], st);
         }
+        Icon::Skull => {
+            pt.circle_filled(pos2(c.x, c.y - k * 0.2), k * 0.85, color);
+            pt.rect_filled(egui::Rect::from_center_size(pos2(c.x, c.y + k * 0.65), vec2(k * 0.9, k * 0.55)), CornerRadius::same(2), color);
+            let dark = Color32::from_black_alpha(200);
+            pt.circle_filled(pos2(c.x - k * 0.33, c.y - k * 0.2), k * 0.22, dark);
+            pt.circle_filled(pos2(c.x + k * 0.33, c.y - k * 0.2), k * 0.22, dark);
+            pt.line_segment([pos2(c.x - k * 0.15, c.y + k * 0.5), pos2(c.x - k * 0.15, c.y + k * 0.9)], Stroke::new(1.0, dark));
+            pt.line_segment([pos2(c.x + k * 0.15, c.y + k * 0.5), pos2(c.x + k * 0.15, c.y + k * 0.9)], Stroke::new(1.0, dark));
+        }
+        Icon::Leaf => {
+            let pts = vec![pos2(c.x - k * 0.85, c.y + k * 0.85), pos2(c.x - k * 0.6, c.y - k * 0.1), pos2(c.x + k * 0.3, c.y - k * 0.9), pos2(c.x + k * 0.95, c.y - k * 0.85), pos2(c.x + k * 0.85, c.y + k * 0.05), pos2(c.x + k * 0.05, c.y + k * 0.65)];
+            pt.add(Shape::convex_polygon(pts, color.gamma_multiply(0.55), st));
+            pt.line_segment([pos2(c.x - k * 0.85, c.y + k * 0.85), pos2(c.x + k * 0.45, c.y - k * 0.4)], Stroke::new(1.2, color));
+        }
+        Icon::Fish => {
+            let body: Vec<_> = (0..16)
+                .map(|i| {
+                    let a = i as f32 / 16.0 * std::f32::consts::TAU;
+                    pos2(c.x - k * 0.2 + k * 0.85 * a.cos(), c.y + k * 0.5 * a.sin())
+                })
+                .collect();
+            pt.add(Shape::convex_polygon(body, color, Stroke::NONE));
+            pt.add(Shape::convex_polygon(vec![pos2(c.x + k * 0.5, c.y), pos2(c.x + k * 1.05, c.y - k * 0.55), pos2(c.x + k * 1.05, c.y + k * 0.55)], color, Stroke::NONE));
+            pt.circle_filled(pos2(c.x - k * 0.6, c.y - k * 0.1), k * 0.11, Color32::from_black_alpha(200));
+        }
+        Icon::Compass => {
+            pt.circle_stroke(c, k * 1.05, st);
+            let rot = |x: f32, y: f32| {
+                let (s, co) = std::f32::consts::FRAC_PI_4.sin_cos();
+                pos2(c.x + (x * co - y * s) * k, c.y + (x * s + y * co) * k)
+            };
+            pt.add(Shape::convex_polygon(vec![rot(0.0, -0.85), rot(0.25, 0.0), rot(-0.25, 0.0)], color, Stroke::NONE));
+            pt.add(Shape::convex_polygon(vec![rot(0.0, 0.85), rot(0.25, 0.0), rot(-0.25, 0.0)], color.gamma_multiply(0.45), Stroke::NONE));
+            pt.circle_filled(c, k * 0.1, color);
+        }
+        Icon::Gear => {
+            for i in 0..8 {
+                let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                pt.line_segment([pos2(c.x + k * 0.7 * a.cos(), c.y + k * 0.7 * a.sin()), pos2(c.x + k * 1.1 * a.cos(), c.y + k * 1.1 * a.sin())], Stroke::new(st.width + 1.6, color));
+            }
+            pt.circle_stroke(c, k * 0.72, Stroke::new(st.width + 0.6, color));
+            pt.circle_filled(c, k * 0.28, color);
+        }
         Icon::Trend => {
             let pts = vec![pos2(c.x - k, c.y + k * 0.6), pos2(c.x - k * 0.25, c.y - k * 0.05), pos2(c.x + k * 0.15, c.y + k * 0.3), pos2(c.x + k * 0.95, c.y - k * 0.6)];
             pt.add(Shape::line(pts, st));
             pt.add(Shape::convex_polygon(vec![pos2(c.x + k * 1.05, c.y - k * 0.75), pos2(c.x + k * 0.45, c.y - k * 0.7), pos2(c.x + k * 0.95, c.y - k * 0.1)], color, Stroke::NONE));
         }
     }
+}
+
+/// Big coloured banner at the top of a tab: round icon, title and one line of explanation.
+pub(super) fn hero(ui: &mut egui::Ui, p: &Palette, icon: Icon, color: Color32, title: &str, subtitle: &str) {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.14))
+        .stroke(Stroke::new(1.5, color))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                draw_icon(ui, icon, 56.0, color);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(title).size(22.0).strong());
+                    if !subtitle.is_empty() {
+                        ui.label(RichText::new(subtitle).small().color(p.weak));
+                    }
+                });
+            });
+        });
+    ui.add_space(10.0);
+}
+
+/// Heading of a card: small round icon and bold text.
+pub(super) fn section_title(ui: &mut egui::Ui, icon: Icon, color: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        draw_icon(ui, icon, 26.0, color);
+        ui.label(RichText::new(text).strong().size(16.0));
+    });
+    ui.add_space(4.0);
 }
 
 /// One statistic: icon, name, big value, rate per hour and a bar against your best recent day.

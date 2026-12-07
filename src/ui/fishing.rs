@@ -2,6 +2,7 @@
 
 use super::pve::{lines, Line};
 use super::*;
+use super::dashboard::{hero, stat_tile, Icon, GOLD, ROSE, SKY};
 use crate::items;
 
 impl App {
@@ -122,17 +123,16 @@ impl App {
         }
         let mut update_prices = false;
 
+        hero(ui, &p, Icon::Fish, SKY, t(lang, K::Fishing), t(lang, K::FishingIntro));
+        let tries = (count + lost).max(1) as f32;
+        ui.columns(3, |c| {
+            stat_tile(&mut c[0], &p, Icon::Fish, SKY, t(lang, K::FishTotalToday), n(count), String::new(), count as f32 / tries);
+            stat_tile(&mut c[1], &p, Icon::Coin, GOLD, t(lang, K::FishValue), n(value), String::new(), if value > 0 { 1.0 } else { 0.0 });
+            stat_tile(&mut c[2], &p, Icon::Down, ROSE, t(lang, K::FishLost), n(lost), String::new(), lost as f32 / tries);
+        });
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Fishing)).strong().size(16.0));
-            ui.label(RichText::new(t(lang, K::FishingIntro)).small().color(p.weak));
             ui.checkbox(&mut self.fish_overlay, t(lang, K::FishOverlay));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t(lang, K::FishTotalToday)).strong());
-                ui.label(RichText::new(n(count)).strong().size(26.0).color(p.good));
-                ui.add_space(12.0);
-                ui.label(RichText::new(format!("{}: {}", t(lang, K::FishLost), n(lost))).color(p.bad));
-            });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(t(lang, K::FishValue)).strong());
                 ui.label(RichText::new(n(value)).strong().size(20.0).color(p.good));

@@ -36,6 +36,37 @@ impl Tracker {
         log::info(format!("Mail list: {} mails, {market} from the market", ids.len()));
     }
 
+    /// Mails were taken (the request lists their ids). Market sale mails that were never opened carry no item
+    /// data, so the silver that arrives next is recorded as an anonymous sale instead.
+    pub(super) fn on_mail_take(&mut self, now: i64, params: &Params) {
+        let mut ids: Vec<i64> = params.get(&2).and_then(|v| v.as_ints()).map(|l| l.to_vec()).unwrap_or_default();
+        ids.extend(params.get(&0).and_then(|v| v.as_i64()));
+        ids.sort_unstable();
+        ids.dedup();
+        let unread = ids.iter().filter(|id| !self.mail_opened.contains(id) && self.mail_info.get(id).is_some_and(|i| i.0.starts_with("MARKETPLACE_SELLORDER"))).count();
+        self.mail_take = (unread > 0).then_some((now + 20, unread));
+        if unread > 0 {
+            log::info(format!("Taking {unread} market sale mail(s) that were not opened: the silver will be counted without item names"));
+        }
+    }
+
+    /// Silver arrived: if it follows the taking of unopened sale mails, store it as a sale.
+    pub(super) fn on_mail_silver(&mut self, now: i64, gained: i64) {
+        let Some((until, left)) = self.mail_take else { return };
+        // one silver gain covers all the mails taken in one go
+        self.mail_take = None;
+        if now > until || gained <= 0 {
+            return;
+        }
+        self.take_seq += 1;
+        // negative ids never clash with real mail ids
+        let id = -(now * 1000 + self.take_seq % 1000);
+        match self.db.add_trade(id, now, "received", "", left as i64, gained) {
+            Ok(_) => log::info(format!("Trade (silver from {left} unopened sale mail(s)): {gained}")),
+            Err(e) => log::error(format!("Trade save failed: {e}")),
+        }
+    }
+
     /// A mail was opened: market mails become trades. Content: quantity|item|total price|unit price (prices x10000).
     /// The mail type is param 1 of the answer (or the earlier mail list); the content is found in whichever parameter holds it.
     pub(super) fn on_mail_read(&mut self, now: i64, params: &Params) {
@@ -70,6 +101,7 @@ impl Tracker {
         if qty <= 0 || total <= 0 {
             return;
         }
+        self.mail_opened.insert(id);
         let ts = info.map(|i| mail_time(i.1, now)).unwrap_or(now);
         match self.db.add_trade(id, ts, kind, f[1].trim(), qty, total) {
             Ok(true) => log::info(format!("Trade ({kind}): {qty} x {} for {total}", f[1].trim())),

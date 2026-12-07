@@ -1,6 +1,7 @@
 //! Today, History and Settings tabs, plus the silver export.
 
 use super::*;
+use super::dashboard::{draw_icon, hero, section_title, stat_tile, Icon, GOLD, MINT, ROSE, SKY, VIOLET};
 
 impl App {
 
@@ -18,23 +19,33 @@ impl App {
         let (gained, spent) = totals;
         let net = gained - spent;
 
+        // banner: the silver you have right now
+        egui::Frame::new()
+            .fill(GOLD.gamma_multiply(0.14))
+            .stroke(Stroke::new(1.5, GOLD))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    draw_icon(ui, Icon::Coin, 64.0, GOLD);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(t(lang, K::CurrentSilver)).small().color(p.weak));
+                        ui.label(RichText::new(balance.map(n).unwrap_or_else(|| t(lang, K::UnknownYet).to_string())).size(36.0).strong().color(GOLD));
+                        ui.label(RichText::new(date_long(lang, today)).small().color(p.weak));
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        let top = gained.max(spent).max(1) as f32;
         ui.columns(3, |c| {
-            stat(&mut c[0], &p, &format!("{} +", t(lang, K::Gained)), format!("+{}", n(gained)), p.good);
-            stat(&mut c[1], &p, &format!("{} -", t(lang, K::Spent)), format!("-{}", n(spent)), p.bad);
-            stat(&mut c[2], &p, t(lang, K::Net), signed(net), if net >= 0 { p.good } else { p.bad });
+            stat_tile(&mut c[0], &p, Icon::Up, MINT, t(lang, K::Gained), format!("+{}", n(gained)), String::new(), gained as f32 / top);
+            stat_tile(&mut c[1], &p, Icon::Down, p.bad, t(lang, K::Spent), format!("-{}", n(spent)), String::new(), spent as f32 / top);
+            stat_tile(&mut c[2], &p, Icon::Trend, if net >= 0 { MINT } else { p.bad }, t(lang, K::Net), signed(net), String::new(), net.unsigned_abs() as f32 / top);
         });
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!(
-            "{}: {}",
-            t(lang, K::CurrentSilver),
-            balance.map(n).unwrap_or_else(|| t(lang, K::UnknownYet).to_string())
-        ))
-        .color(p.weak));
-        ui.add_space(6.0);
 
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::SessionsToday)).strong());
-            ui.add_space(4.0);
+            section_title(ui, Icon::Clock, SKY, t(lang, K::SessionsToday));
             if sessions.is_empty() {
                 ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
                 return;
@@ -61,8 +72,7 @@ impl App {
         ui.add_space(8.0);
 
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::LatestChanges)).strong());
-            ui.add_space(4.0);
+            section_title(ui, Icon::Trend, VIOLET, t(lang, K::LatestChanges));
             if changes.is_empty() {
                 ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
                 return;
@@ -83,6 +93,7 @@ impl App {
 
 
     pub(super) fn settings_tab(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
+        hero(ui, &p, Icon::Gear, p.accent, t(lang, K::Settings), t(lang, K::SettingsIntro));
         // backup and restore (the import of your data) first, so it is easy to find
         card(ui, &p, |ui| self.backup_section(ui, p, lang));
         ui.add_space(8.0);
@@ -91,8 +102,7 @@ impl App {
         self.behavior_card(ui, p, lang);
         ui.add_space(8.0);
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Appearance)).strong());
-            ui.add_space(6.0);
+            section_title(ui, Icon::Gem, VIOLET, t(lang, K::Appearance));
             egui::Grid::new("appearance").num_columns(2).spacing([20.0, 12.0]).show(ui, |ui| {
                 ui.label(t(lang, K::Language));
                 egui::ComboBox::from_id_salt("lang").selected_text(self.settings.lang.native_name()).show_ui(ui, |ui| {
@@ -134,8 +144,7 @@ impl App {
         ui.add_space(8.0);
 
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Data)).strong());
-            ui.add_space(6.0);
+            section_title(ui, Icon::Calendar, SKY, t(lang, K::Data));
             ui.label(RichText::new(format!("{}: {}", t(lang, K::DataFolder), self.data_dir.display())).color(p.weak).small());
             ui.horizontal(|ui| {
                 if ui.button(t(lang, K::OpenFolder)).clicked() {
@@ -164,8 +173,7 @@ impl App {
         ui.add_space(8.0);
 
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::About)).strong());
-            ui.add_space(4.0);
+            section_title(ui, Icon::Heart, ROSE, t(lang, K::About));
             ui.label(RichText::new(t(lang, K::AboutText)).color(p.weak));
             ui.label(RichText::new(format!("{}: {}", t(lang, K::Version), env!("CARGO_PKG_VERSION"))).color(p.weak).small());
         });

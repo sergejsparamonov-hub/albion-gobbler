@@ -44,6 +44,7 @@ enum Tab {
 mod chrome;
 mod dashboard;
 mod loot;
+mod market;
 mod pvp;
 mod trade;
 impl Tab {
@@ -98,6 +99,8 @@ pub struct App {
     restore_path: String,
     restore_confirm: bool,
     view_char: ViewChar,
+    /// Item picker and prices of the Trade tab's market compare.
+    market: market::Market,
     /// Last open-world zone the player was in (dungeons and islands do not change it).
     route_here: Option<usize>,
     splash: Option<std::time::Instant>,
@@ -142,7 +145,7 @@ impl App {
     pub fn new(tracker: Arc<Mutex<Tracker>>, capture: Arc<Capture>, settings: Settings, data_dir: PathBuf) -> Self {
         let tab_settings_path = data_dir.join("settings.ini");
         let pal = theme::palette(settings.theme, settings.accent, settings.opacity);
-        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
+        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, market: Default::default(), route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -200,13 +203,6 @@ fn grip(ui: &mut egui::Ui, p: &Palette, height: &mut f32, min: f32, max: f32, gr
     for i in -2..=2 {
         ui.painter().circle_filled(egui::pos2(c.x + i as f32 * 9.0, c.y), 1.6, color);
     }
-}
-
-fn stat(ui: &mut egui::Ui, p: &Palette, label: &str, value: String, color: Color32) {
-    card(ui, p, |ui| {
-        ui.label(RichText::new(label).color(p.weak).small());
-        ui.label(RichText::new(value).size(24.0).strong().color(color));
-    });
 }
 
 impl eframe::App for App {

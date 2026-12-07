@@ -272,12 +272,13 @@ impl Db {
 
     /// " AND col='name'" for tables that have a Character column (empty when all characters are shown).
     fn vc(&self, col: &str) -> String {
-        self.view.borrow().as_ref().map(|c| format!(" AND {col}={}", quote(c))).unwrap_or_default()
+        // rows written before the character name was known ('Unknown') belong to whoever is playing now
+        self.view.borrow().as_ref().map(|c| format!(" AND {col} IN ({}, 'Unknown')", quote(c))).unwrap_or_default()
     }
 
     /// Same for tables that only know a login session id.
     fn vs(&self, col: &str) -> String {
-        self.view.borrow().as_ref().map(|c| format!(" AND {col} IN (SELECT Id FROM Session WHERE Character={})", quote(c))).unwrap_or_default()
+        self.view.borrow().as_ref().map(|c| format!(" AND {col} IN (SELECT Id FROM Session WHERE Character IN ({}, 'Unknown'))", quote(c))).unwrap_or_default()
     }
 
     /// Characters that have logged in, most recently used first.
@@ -286,10 +287,10 @@ impl Db {
         st.query_map([], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default()
     }
 
-    /// A session that started under the placeholder name got its real name: fix the rows written meanwhile.
-    pub fn rename_unknown(&self, name: &str, since: i64) {
+    /// A session that started under a placeholder or guessed name got its real name: move the rows written meanwhile.
+    pub fn rename_character(&self, from: &str, name: &str, since: i64) {
         for table in ["Stat", "FishCatch", "LootLog", "Trade", "Pvp"] {
-            let _ = self.conn.execute(&format!("UPDATE {table} SET Character=?1 WHERE Character='Unknown' AND Ts>=?2"), params![name, since]);
+            let _ = self.conn.execute(&format!("UPDATE {table} SET Character=?1 WHERE Character=?3 AND Ts>=?2"), params![name, since, from]);
         }
     }
 

@@ -2,6 +2,7 @@
 //! description with exit directions, split into stages at every royal city. Planning only.
 
 use super::*;
+use super::dashboard::{hero, stat_tile, Icon, MINT, SKY, VIOLET};
 use crate::routes::{self, Danger, Mode};
 
 fn colour(d: Danger, p: &Palette) -> Color32 {
@@ -265,10 +266,8 @@ impl App {
 
     pub(super) fn routeplan(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
         let zs = routes::zones();
+        hero(ui, &p, Icon::Compass, VIOLET, t(lang, K::RoutePlan), t(lang, K::RouteIntro));
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::RoutePlan)).strong().size(16.0));
-            ui.label(RichText::new(t(lang, K::RouteIntro)).small().color(p.weak));
-            ui.add_space(8.0);
             let here = self.update_here();
             let (a, b) = self.route_filter.split_at_mut(1);
             ui.checkbox(&mut self.route_follow, t(lang, K::NavFollow));
@@ -325,7 +324,15 @@ impl App {
                 }
                 Some(path) => {
                     let risky = path.iter().any(|&i| matches!(zs[i].danger, Danger::Red | Danger::Black));
-                    ui.label(RichText::new(format!("{} \u{2192} {}: {} {}  (~{} {})", zs[a].name, zs[b].name, path.len() - 1, t(lang, K::RouteJumps), routes::length(&path, None), t(lang, K::RouteMeters))).strong());
+                    ui.label(RichText::new(format!("{} \u{2192} {}", zs[a].name, zs[b].name)).strong().size(16.0));
+                    ui.add_space(4.0);
+                    let meters = routes::length(&path, None);
+                    let n_risky = path.iter().filter(|&&i| matches!(zs[i].danger, Danger::Red | Danger::Black)).count();
+                    ui.columns(3, |c| {
+                        stat_tile(&mut c[0], &p, Icon::Flag, VIOLET, t(lang, K::RouteJumps), (path.len() - 1).to_string(), String::new(), 1.0);
+                        stat_tile(&mut c[1], &p, Icon::Compass, SKY, t(lang, K::RouteMeters), n(meters as i64), String::new(), 1.0);
+                        stat_tile(&mut c[2], &p, Icon::Skull, if n_risky > 0 { p.bad } else { MINT }, t(lang, K::RouteDangerZones), n_risky.to_string(), String::new(), n_risky as f32 / path.len().max(1) as f32);
+                    });
                     if risky {
                         ui.label(RichText::new(t(lang, K::RouteDanger)).strong().color(p.bad));
                         // which zones exactly, in the order you meet them (the start and the end count too)

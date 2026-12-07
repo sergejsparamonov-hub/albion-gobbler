@@ -1,6 +1,7 @@
 //! Loot tab: everything you picked up, harvested or fished today (not only inside a PvE run), valued.
 
 use super::pve::{lines, Line};
+use super::dashboard::{hero, section_title, stat_tile, Icon, GOLD, MINT, SKY, VIOLET};
 use super::*;
 
 impl App {
@@ -28,17 +29,14 @@ impl App {
         self.auto_prices(&ctx, &ls);
         let mut edits: Vec<(String, i64)> = Vec::new();
 
+        hero(ui, &p, Icon::Gem, VIOLET, t(lang, K::Loot), t(lang, K::LootIntro));
+        let best = days.iter().map(|d| d.1).max().unwrap_or(0).max(1);
+        ui.columns(3, |c| {
+            stat_tile(&mut c[0], &p, Icon::Gem, VIOLET, t(lang, K::LootToday), n(count), format!("{} x", ls.len()), count as f32 / best as f32);
+            stat_tile(&mut c[1], &p, Icon::Coin, GOLD, t(lang, K::SubTotal), n(value), String::new(), if value > 0 { 1.0 } else { 0.0 });
+            stat_tile(&mut c[2], &p, Icon::Calendar, SKY, t(lang, K::LootDays), n(days.iter().map(|d| d.1).sum::<i64>()), String::new(), 1.0);
+        });
         card(ui, &p, |ui| {
-            ui.label(RichText::new(t(lang, K::Loot)).strong().size(16.0));
-            ui.label(RichText::new(t(lang, K::LootIntro)).small().color(p.weak));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t(lang, K::LootToday)).strong());
-                ui.label(RichText::new(n(count)).strong().size(22.0).color(p.good));
-                ui.add_space(12.0);
-                ui.label(RichText::new(t(lang, K::SubTotal)).strong());
-                ui.label(RichText::new(n(value)).strong().size(22.0).color(p.accent));
-            });
             ui.label(RichText::new(t(lang, K::PvePriceHint)).small().color(p.weak));
             ui.add_space(6.0);
             if ls.is_empty() {
@@ -54,11 +52,16 @@ impl App {
         if !days.is_empty() {
             ui.add_space(8.0);
             card(ui, &p, |ui| {
-                ui.label(RichText::new(t(lang, K::LootDays)).strong());
-                egui::Grid::new("loot_days").striped(true).num_columns(2).spacing([20.0, 4.0]).show(ui, |ui| {
+                section_title(ui, Icon::Calendar, SKY, t(lang, K::LootDays));
+                egui::Grid::new("loot_days").striped(true).num_columns(3).spacing([20.0, 6.0]).show(ui, |ui| {
                     for (d, q) in &days {
                         ui.label(date_long(lang, *d));
                         ui.label(RichText::new(n(*q)).strong());
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 10.0), Sense::hover());
+                        ui.painter().rect_filled(rect, CornerRadius::same(5), MINT.gamma_multiply(0.18));
+                        let mut fill = rect;
+                        fill.set_width((rect.width() * *q as f32 / best as f32).clamp(0.0, rect.width()).max(if *q > 0 { 5.0 } else { 0.0 }));
+                        ui.painter().rect_filled(fill, CornerRadius::same(5), MINT);
                         ui.end_row();
                     }
                 });

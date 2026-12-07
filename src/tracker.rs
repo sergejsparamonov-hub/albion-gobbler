@@ -24,6 +24,8 @@ pub const EVENT_DIED: i64 = 164;
 pub const OP_CHANGE_CLUSTER: i64 = 41;
 pub const OP_GET_MAIL_INFOS: i64 = 174;
 pub const OP_READ_MAIL: i64 = 176;
+/// Take the attachment (silver, items) of a mail. Op 178 is deleting mails: it carries no silver.
+pub const OP_TAKE_MAIL: i64 = 180;
 // PvP
 pub const EVENT_KILLED_PLAYER: i64 = 163;
 // Dashboard statistics
@@ -71,6 +73,15 @@ pub struct Tracker {
     /// Item objects seen so far: object id -> (item index, amount).
     /// Mail list: mail id -> (mail type text, time stamp).
     mail_info: HashMap<i64, (String, i64)>,
+    /// Mails whose content was read (their trade is already stored with item names).
+    mail_opened: HashSet<i64>,
+    /// After market sale mails were taken without opening: (until when, mails not yet matched to a silver gain).
+    mail_take: Option<(i64, usize)>,
+    take_seq: i64,
+    /// Character of the last login (stored), used as a guess when the program starts inside a running game.
+    last_character: Option<String>,
+    /// The guessed name in use and when it started, until the game's Join confirms or corrects it.
+    provisional: Option<(String, i64)>,
 }
 
 /// State of the cast in progress.
@@ -89,7 +100,8 @@ impl Tracker {
         let pve = db.active_pve().ok().flatten().map(|r| r.id);
         // the program may be started while the game is already running: assume the zone of the last run until the game says otherwise
         let zone = db.get_kv("zone");
-        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
+        let last_character = db.get_kv("character").filter(|c| !c.is_empty() && c != UNKNOWN);
+        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), mail_opened: HashSet::new(), mail_take: None, take_seq: 0, last_character, provisional: None, session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
     }
 
     pub fn db(&self) -> &Db {
@@ -97,6 +109,11 @@ impl Tracker {
     }
 
     /// Current login session (if any), used to tag gathering entries.
+    /// False while the character name is only a guess or unknown (shown as a hint in the header).
+    pub fn name_confirmed(&self) -> bool {
+        self.provisional.is_none() && self.character.as_deref() != Some(UNKNOWN)
+    }
+
     pub fn session_id(&self) -> Option<i64> {
         self.session
     }
@@ -141,6 +158,7 @@ impl Tracker {
             Message::Event { code, params } if *code == EVENT_KILLED_PLAYER => self.log_kill(now, params),
             Message::Response { code, params } if *code == OP_GET_MAIL_INFOS => self.on_mail_infos(params),
             Message::Response { code, params } if *code == OP_READ_MAIL => self.on_mail_read(now, params),
+            Message::Request { code, params } if *code == OP_TAKE_MAIL => self.on_mail_take(now, params),
             Message::Event { code, params } if *code == EVENT_UPDATE_FAME => self.on_fame(now, params),
             Message::Event { code, params } if *code == EVENT_UPDATE_RESPEC => self.stat(now, "respec", params, 2),
             Message::Event { code, params } if *code == EVENT_UPDATE_FACTION => {
@@ -385,6 +403,16 @@ impl Tracker {
 
     pub fn on_join(&mut self, now: i64, name: Option<&str>, silver: i64) {
         let name = name.filter(|n| !n.trim().is_empty()).unwrap_or(UNKNOWN);
+        // the name guessed at start-up is confirmed or corrected by the first Join
+        if let Some((guess, since)) = self.provisional.take()
+            && name != UNKNOWN && guess != name {
+                if let Some(id) = self.session {
+                    let _ = self.db.rename_session(id, name);
+                }
+                self.db.rename_character(&guess, name, since);
+                log::info(format!("Guessed character '{guess}' was wrong, it is '{name}'"));
+                self.character = Some(name.to_string());
+            }
         let stale = now - self.last_packet > IDLE_GAP_SECS;
         let same_login = self.session.is_some()
             && !stale
@@ -404,7 +432,11 @@ impl Tracker {
         }
         log::info(format!("Join: character '{name}', silver {silver}, {}", if same_login { "same login (map change)" } else { "new session" }));
         if same_login && self.character.as_deref() == Some(UNKNOWN) && name != UNKNOWN {
-            self.db.rename_unknown(name, self.last_packet.min(now) - 86_400);
+            self.db.rename_character(UNKNOWN, name, self.last_packet.min(now) - 86_400);
+        }
+        if name != UNKNOWN {
+            self.db.set_kv("character", name);
+            self.last_character = Some(name.to_string());
         }
         self.character = Some(name.to_string());
         self.db.set_writer(name);
@@ -414,9 +446,12 @@ impl Tracker {
     pub fn on_balance(&mut self, now: i64, silver: i64) {
         if self.session.is_none() {
             // App started after the game login: no Join seen, create a session lazily.
-            self.character = Some(UNKNOWN.to_string());
-            self.db.set_writer(UNKNOWN);
-            self.session = self.db.start_session(UNKNOWN, now).ok();
+            // The character of the last login is the best guess; the next Join (zone change) confirms or corrects it.
+            let name = self.last_character.clone().unwrap_or_else(|| UNKNOWN.to_string());
+            self.provisional = (name != UNKNOWN).then(|| (name.clone(), now));
+            self.character = Some(name.clone());
+            self.db.set_writer(&name);
+            self.session = self.db.start_session(&name, now).ok();
         }
         self.apply(now, silver);
     }
@@ -426,6 +461,9 @@ impl Tracker {
             && prev != silver {
                 log::info(format!("Silver {:+} -> balance {}", silver - prev, silver));
                 let _ = self.db.add_change(id, now, silver - prev, silver);
+                if silver > prev {
+                    self.on_mail_silver(now, silver - prev);
+                }
                 crate::tray::large_change(silver - prev, silver);
             }
         self.balance = Some(silver);
@@ -664,6 +702,60 @@ mod tests {
         // a buy mail whose content sits in a list parameter
         t.handle(now, &Message::Response { code: OP_READ_MAIL, params: [(0u8, Int(700)), (1, Str("MARKETPLACE_BUYORDER_FINISHED_SUMMARY".into())), (4, Strs(vec!["3|T4_BAG|30000|10000".into()]))].into_iter().collect() });
         assert_eq!(t.db().day_trades(day).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sales_taken_without_opening_are_counted_from_the_silver() {
+        use crate::photon::Value::*;
+        let mut t = tracker();
+        let now = chrono::Local::now().timestamp();
+        let day = chrono::Local::now().date_naive();
+        t.on_join(now, Some("Alice"), 1000);
+        t.handle(now, &Message::Response { code: OP_GET_MAIL_INFOS, params: [(3u8, Ints(vec![600, 601, 602])), (11, Strs(vec!["MARKETPLACE_SELLORDER_FINISHED_SUMMARY".into(), "MARKETPLACE_SELLORDER_FINISHED_SUMMARY".into(), "OTHER".into()])), (12, Ints(vec![now, now, now]))].into_iter().collect() });
+        t.handle(now + 1, &Message::Request { code: OP_TAKE_MAIL, params: [(0u8, Int(600)), (2, Ints(vec![600, 601, 602]))].into_iter().collect() });
+        t.on_balance(now + 2, 3000); // +2000 from the two sales
+        t.on_balance(now + 3, 3500); // later silver is not a sale
+        let rows = t.db().day_trades(day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].kind.as_str(), rows[0].total), ("received", 2000));
+        // nothing is taken without a request
+        t.on_balance(now + 100, 9000);
+        assert_eq!(t.db().day_trades(day).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_last_character_is_the_guess_when_the_program_starts_in_a_running_game() {
+        let db = Db::memory().unwrap();
+        db.set_kv("character", "Alice");
+        let mut t = Tracker::new(db);
+        let now = chrono::Local::now().timestamp();
+        let day = today();
+        t.on_balance(now, 1000);
+        t.on_balance(now + 1, 1500); // no Join yet: counted for the remembered character
+        assert_eq!(t.character.as_deref(), Some("Alice"));
+        assert!(!t.name_confirmed());
+        assert_eq!(t.db().day_totals(day).unwrap(), (500, 0));
+        // the game says it is Bob: the rows move to Bob
+        t.on_join(now + 5, Some("Bob"), 1500);
+        assert!(t.name_confirmed());
+        t.db().set_view(Some("Alice".into()));
+        assert_eq!(t.db().day_totals(day).unwrap(), (0, 0));
+        t.db().set_view(Some("Bob".into()));
+        assert_eq!(t.db().day_totals(day).unwrap(), (500, 0));
+        assert_eq!(t.db().get_kv("character").as_deref(), Some("Bob"));
+    }
+
+    #[test]
+    fn a_right_guess_is_just_confirmed() {
+        let db = Db::memory().unwrap();
+        db.set_kv("character", "Alice");
+        let mut t = Tracker::new(db);
+        let now = chrono::Local::now().timestamp();
+        t.on_balance(now, 1000);
+        t.on_balance(now + 1, 1200);
+        t.on_join(now + 5, Some("Alice"), 1200);
+        assert!(t.name_confirmed());
+        assert_eq!(t.db().characters(), vec!["Alice".to_string()]);
     }
 
     #[test]

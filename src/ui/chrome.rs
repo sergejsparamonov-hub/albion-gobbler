@@ -138,14 +138,7 @@ impl App {
             });
             egui::ScrollArea::vertical().id_salt("log").max_height(self.settings.log_h).stick_to_bottom(true).auto_shrink([false, true]).show(ui, |ui| {
                 for line in log::recent(60) {
-                    let color = if line.contains(" ERROR ") {
-                        p.bad
-                    } else if line.contains(" WARN ") {
-                        Color32::from_rgb(0xF5, 0xA6, 0x23)
-                    } else {
-                        p.weak
-                    };
-                    ui.label(RichText::new(line).monospace().size(11.0).color(color));
+                    ui.label(colored_log_line(&line, &p));
                 }
             });
         });
@@ -156,9 +149,9 @@ impl App {
         let now = chrono::Utc::now().timestamp();
         let last = self.capture.last_packet.load(Ordering::Relaxed);
         let live = self.capture.sources > 0 && now - last < 30;
-        let (character, server, known) = {
+        let (character, server, known, confirmed) = {
             let tr = self.tr();
-            (tr.character.clone(), self.capture.server.lock().ok().and_then(|s| s.clone()), tr.db().characters())
+            (tr.character.clone(), self.capture.server.lock().ok().and_then(|s| s.clone()), tr.db().characters(), tr.name_confirmed())
         };
         // every screen shows the statistics of one character (or of all)
         let filter = match &self.view_char {
@@ -207,6 +200,9 @@ impl App {
                                     None => format!("{}: {}", t(lang, K::Server), t(lang, K::Detecting)),
                                 };
                                 ui.label(RichText::new(srv).small().color(p.weak));
+                                if !confirmed {
+                                    ui.label(RichText::new(t(lang, K::NameUnconfirmed)).small().color(Color32::from_rgb(0xF5, 0xA6, 0x23)));
+                                }
                             });
                         });
                 }
@@ -233,4 +229,47 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.launch_button(ui, p, lang));
         });
     }
+}
+
+/// One log line ("2026-12-07 21:35:48 INFO  message") as coloured text: dim time, level badge, message coloured by topic.
+fn colored_log_line(line: &str, p: &Palette) -> egui::text::LayoutJob {
+    use super::dashboard::{GOLD, MINT, SKY, VIOLET};
+    use egui::text::{LayoutJob, TextFormat};
+    let font = egui::FontId::monospace(11.0);
+    let fmt = |color: Color32| TextFormat { font_id: font.clone(), color, ..Default::default() };
+    let mut job = LayoutJob::default();
+    let (Some(time), Some(level), Some(msg)) = (line.get(11..19), line.get(20..25), line.get(26..)) else {
+        job.append(line, 0.0, fmt(p.weak));
+        return job;
+    };
+    let orange = Color32::from_rgb(0xF5, 0xA6, 0x23);
+    let (level_color, msg_color) = match level.trim() {
+        "ERROR" => (p.bad, p.bad),
+        "WARN" => (orange, orange),
+        _ => {
+            let color = if msg.starts_with("Silver +") {
+                MINT
+            } else if msg.starts_with("Silver -") {
+                p.bad
+            } else if msg.starts_with("Trade") || msg.starts_with("Prices") || msg.starts_with("Price") {
+                GOLD
+            } else if msg.starts_with("Mail") || msg.starts_with("Market") || msg.starts_with("Taking") {
+                VIOLET
+            } else if msg.starts_with("Join") || msg.starts_with("Zone") {
+                SKY
+            } else if msg.starts_with("Seen ") {
+                p.weak
+            } else if ["arvest", "ish", "oot", "Died", "Kill"].iter().any(|k| msg.contains(k)) {
+                MINT
+            } else {
+                p.text
+            };
+            (SKY, color)
+        }
+    };
+    job.append(time, 0.0, fmt(p.weak));
+    job.append(&format!(" {:<5} ", level.trim()), 0.0, TextFormat { background: level_color.gamma_multiply(0.22), ..fmt(level_color) });
+    job.append(" ", 0.0, fmt(p.weak));
+    job.append(msg, 0.0, fmt(msg_color));
+    job
 }

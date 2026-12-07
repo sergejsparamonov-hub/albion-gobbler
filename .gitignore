@@ -1,4 +1,5 @@
 /target
 /target-new
+/target-test
 *.old*.exe
 *.pdb
