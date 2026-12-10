@@ -1,5 +1,11 @@
 # Changes log
 
+## 1.3.0 - 2026-12-10
+A new Prices tab with the market tree and item icons, locked tabs when the game is not running, and fixes for session time and route exits.
+- New Prices tab: a market tree like the game's, item icons (cached on your PC), search, tier, enchantment and quality filters. Prices are read from the game's market window when you open it; the online Data Project is the fallback, with a badge showing the source. Internal test items without a name are hidden. The market compare was removed from Trade, which keeps the sales counter.
+- When the game is not running only Today, History and Settings are usable; the other tabs are locked and also need a chosen or recognised character.
+- Fixed: the session time on the Today banner no longer adds up old sessions that were never closed (it could show 58 hours).
+- Fixed: route plan exits are shown only as NW, NE, SE or SW, taken from the exit position on the zone border.
 ## 1.2.0 - 2026-12-07
 Market price compare in the Trade tab, a new look for every tab, and fixes for starting the program inside a running game.
 - Trade has a new market compare: choose a category, tier, enchantment and quality, search by name and pick an item. It shows the city where it is cheapest to buy, the city where it sells highest, the profit per item after tax, an instant sale to a buy order, and a table of all cities (including the Black Market) with bars and the age of each price. Prices come from the Albion Data Project and are loaded only when you ask.

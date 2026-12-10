@@ -224,6 +224,10 @@ impl Market {
         let mut found: Vec<&'static Item> = items::all()
             .filter(|it| {
                 let u = it.unique;
+                // internal/test items have no real name (the name falls back to the unique id)
+                if it.name(Lang::En) == u {
+                    return false;
+                }
                 let Some((main, sub)) = items::market_path(u) else { return false };
                 if self.main.is_some_and(|m| m != main) || self.sub.as_ref().is_some_and(|s| *s != sub) {
                     return false;
