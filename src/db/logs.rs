@@ -13,6 +13,16 @@ pub struct TradeRow {
     pub total: i64,
 }
 
+/// What the game's market table showed for one item in one city (silver, unix seconds; 0 = not seen).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarketScan {
+    pub city: String,
+    pub sell_min: i64,
+    pub sell_ts: i64,
+    pub buy_max: i64,
+    pub buy_ts: i64,
+}
+
 /// A death or a kill of your character.
 pub struct PvpRow {
     pub id: i64,
@@ -30,6 +40,11 @@ impl Db {
     pub(super) fn init_logs(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS Kv(Key TEXT PRIMARY KEY, Value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS MarketScan(
+               City TEXT NOT NULL, Item TEXT NOT NULL, Quality INTEGER NOT NULL,
+               SellMin INTEGER NOT NULL DEFAULT 0, SellTs INTEGER NOT NULL DEFAULT 0,
+               BuyMax INTEGER NOT NULL DEFAULT 0, BuyTs INTEGER NOT NULL DEFAULT 0,
+               PRIMARY KEY(City, Item, Quality));
              CREATE TABLE IF NOT EXISTS LootLog(
                Id INTEGER PRIMARY KEY AUTOINCREMENT,
                Ts INTEGER NOT NULL,
@@ -55,6 +70,38 @@ impl Db {
                Loss INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS IX_Pvp_Ts ON Pvp(Ts);",
         )
+    }
+
+    /// Stores what the market table of a city showed: the lowest sell offer and/or the highest buy order.
+    /// A side that was not in the message keeps its older value.
+    pub fn save_market_scan(&self, city: &str, item: &str, quality: i64, ts: i64, sell: Option<i64>, buy: Option<i64>) {
+        if let Some(v) = sell {
+            let _ = self.conn.execute(
+                "INSERT INTO MarketScan(City,Item,Quality,SellMin,SellTs) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(City,Item,Quality) DO UPDATE SET SellMin=excluded.SellMin, SellTs=excluded.SellTs",
+                params![city, item, quality, v, ts],
+            );
+        }
+        if let Some(v) = buy {
+            let _ = self.conn.execute(
+                "INSERT INTO MarketScan(City,Item,Quality,BuyMax,BuyTs) VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(City,Item,Quality) DO UPDATE SET BuyMax=excluded.BuyMax, BuyTs=excluded.BuyTs",
+                params![city, item, quality, v, ts],
+            );
+        }
+    }
+
+    /// Market scans of one item and quality, one row per city.
+    pub fn market_scans(&self, item: &str, quality: i64) -> Vec<MarketScan> {
+        let Ok(mut st) = self.conn.prepare("SELECT City,SellMin,SellTs,BuyMax,BuyTs FROM MarketScan WHERE Item=?1 AND Quality=?2") else { return Vec::new() };
+        st.query_map(params![item, quality], |r| Ok(MarketScan { city: r.get(0)?, sell_min: r.get(1)?, sell_ts: r.get(2)?, buy_max: r.get(3)?, buy_ts: r.get(4)? }))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Forgets scans older than a week.
+    pub fn purge_market_scans(&self, now: i64) {
+        let _ = self.conn.execute("DELETE FROM MarketScan WHERE MAX(SellTs,BuyTs) < ?1", params![now - 7 * 86_400]);
     }
 
     /// Small remembered values (for example the last known zone).

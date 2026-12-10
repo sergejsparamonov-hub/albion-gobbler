@@ -17,7 +17,7 @@ pub struct Zone {
     pub id: &'static str,
     pub name: &'static str,
     pub danger: Danger,
-    /// Neighbour zone index and the map direction of the exit that leads there (N, NE, E, SE, S, SW, W, NW).
+    /// Neighbour zone index and the map direction of the exit that leads there (NE, SE, SW, NW: the game has only these four sides).
     pub nbrs: Vec<(usize, &'static str)>,
     /// Position of each of those exits inside the zone (map units from the zone centre), same order as `nbrs`.
     pub exit_pos: Vec<(f32, f32)>,
@@ -32,6 +32,29 @@ pub enum Mode {
 }
 
 pub const CITIES: [&str; 7] = ["Caerleon", "Bridgewatch", "Fort Sterling", "Lymhurst", "Martlock", "Thetford", "Brecilien"];
+
+/// Exits without a known position: the old eight-way name becomes the side next to it (N -> NE, E -> SE, S -> SW, W -> NW).
+fn side_of_name(d: &str) -> &'static str {
+    match d {
+        "NE" | "N" => "NE",
+        "SE" | "E" => "SE",
+        "SW" | "S" => "SW",
+        _ => "NW",
+    }
+}
+
+/// The side of the zone an exit at `pos` is on, as the game's map shows it: x < 0 is NW, x > 0 is SE, y > 0 is NE,
+/// y < 0 is SW. `ex` and `ey` are the half sizes of the zone; the border the exit is closest to wins.
+fn exit_side(pos: (f32, f32), ex: f32, ey: f32) -> &'static str {
+    let (rx, ry) = (pos.0.abs() / ex, pos.1.abs() / ey);
+    let x_side = if (rx - ry).abs() < 0.001 { pos.0.abs() >= pos.1.abs() } else { rx > ry };
+    match (x_side, pos.0 < 0.0, pos.1 > 0.0) {
+        (true, true, _) => "NW",
+        (true, false, _) => "SE",
+        (false, _, true) => "NE",
+        (false, _, false) => "SW",
+    }
+}
 
 pub fn zones() -> &'static [Zone] {
     static Z: OnceLock<Vec<Zone>> = OnceLock::new();
@@ -50,6 +73,16 @@ pub fn zones() -> &'static [Zone] {
                         Some((*index.get(id)?, dir, (x, y)))
                     })
                     .collect();
+                // The game only has four exit sides (NW, NE, SE, SW): the side is the zone border the exit stands on.
+                let ents = {
+                    let mut ex = ents.iter().map(|e| e.2 .0.abs()).fold(1.0f32, f32::max);
+                    let mut ey = ents.iter().map(|e| e.2 .1.abs()).fold(1.0f32, f32::max);
+                    if ents.len() < 3 {
+                        ex = ex.max(ey);
+                        ey = ex;
+                    }
+                    ents.into_iter().map(|(i, dir, pos)| (i, if pos == (0.0, 0.0) { side_of_name(dir) } else { exit_side(pos, ex, ey) }, pos)).collect::<Vec<_>>()
+                };
                 Zone {
                 id: f[0],
                 name: f[1],
@@ -228,6 +261,16 @@ mod tests {
     fn lymhurst_exit_to_ferndell_is_south_west() {
         let (a, b) = (city_index("Lymhurst").unwrap(), zones().iter().position(|z| z.name == "Ferndell").unwrap());
         assert_eq!(exit_dir(a, b), "SW");
+    }
+
+    #[test]
+    fn exits_only_use_the_four_diagonal_sides() {
+        for z in zones() { for (i, (_, d)) in z.nbrs.iter().enumerate() { assert!(matches!(*d, "NW" | "NE" | "SE" | "SW"), "{} {} {:?}", z.name, d, z.exit_pos[i]); } }
+        let by = |n: &str| zones().iter().position(|z| z.name == n).unwrap();
+        // Falsestep Marsh -> Dusklight Fen: the exit stands on the y = 380 border (it was shown as N)
+        assert_eq!(exit_dir(by("Falsestep Marsh"), by("Dusklight Fen")), "NE");
+        // Pen Gent -> Cairn Fidair at (-270, -374) is on the south-west border (was W)
+        assert_eq!(exit_dir(by("Pen Gent"), by("Cairn Fidair")), "SW");
     }
 
     #[test]

@@ -32,6 +32,7 @@ enum Tab {
     Dashboard,
     Loot,
     Trade,
+    Prices,
     Pvp,
     Gathering,
     Pve,
@@ -44,13 +45,14 @@ enum Tab {
 mod chrome;
 mod dashboard;
 mod loot;
+mod icons;
 mod market;
 mod pvp;
 mod trade;
 impl Tab {
     /// Tabs that only make sense while the game is running.
     fn needs_game(self) -> bool {
-        matches!(self, Tab::Gathering | Tab::Pve | Tab::Fishing | Tab::RoutePlan)
+        !matches!(self, Tab::Today | Tab::History | Tab::Settings)
     }
 }
 
@@ -101,6 +103,7 @@ pub struct App {
     view_char: ViewChar,
     /// Item picker and prices of the Trade tab's market compare.
     market: market::Market,
+    icons: icons::IconCache,
     /// Last open-world zone the player was in (dungeons and islands do not change it).
     route_here: Option<usize>,
     splash: Option<std::time::Instant>,
@@ -145,7 +148,7 @@ impl App {
     pub fn new(tracker: Arc<Mutex<Tracker>>, capture: Arc<Capture>, settings: Settings, data_dir: PathBuf) -> Self {
         let tab_settings_path = data_dir.join("settings.ini");
         let pal = theme::palette(settings.theme, settings.accent, settings.opacity);
-        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, market: Default::default(), route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
+        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_mode: 0, route_overlay: true, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, market: Default::default(), icons: Default::default(), route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -245,13 +248,24 @@ impl eframe::App for App {
             self.header(ui, p, lang);
             self.alert_banner(ui, p, lang);
             ui.add_space(6.0);
+            // the other tabs need the running game and a chosen character (picked in the header, or recognised)
+            let chosen = match &self.view_char {
+                ViewChar::Name(_) => true,
+                ViewChar::All => false,
+                ViewChar::Auto => self.tr().name_confirmed(),
+            };
+            let unlocked = self.game_up && chosen;
+            if self.tab.needs_game() && !unlocked {
+                self.tab = Tab::Today;
+            }
             ui.horizontal_wrapped(|ui| {
-                for (tab, key) in [(Tab::Today, K::Today), (Tab::Dashboard, K::Dashboard), (Tab::Loot, K::Loot), (Tab::Trade, K::Trade), (Tab::Pvp, K::Pvp), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
+                for (tab, key) in [(Tab::Today, K::Today), (Tab::Dashboard, K::Dashboard), (Tab::Loot, K::Loot), (Tab::Trade, K::Trade), (Tab::Prices, K::Prices), (Tab::Pvp, K::Pvp), (Tab::Gathering, K::Gathering), (Tab::Pve, K::Pve), (Tab::Fishing, K::Fishing), (Tab::RoutePlan, K::RoutePlan), (Tab::History, K::History), (Tab::Settings, K::Settings)] {
                     let sel = self.tab == tab;
                     let label = RichText::new(t(lang, key)).strong().color(if sel { p.accent_text } else { p.text });
                     let btn = egui::Button::new(label).fill(if sel { p.accent } else { p.card });
-                    let locked = tab.needs_game() && !self.game_up;
-                    if ui.add_enabled(!locked, btn).on_disabled_hover_text(t(lang, K::TabLocked)).clicked() {
+                    let locked = tab.needs_game() && !unlocked;
+                    let why = t(lang, if self.game_up { K::TabNeedChar } else { K::TabLocked });
+                    if ui.add_enabled(!locked, btn).on_disabled_hover_text(why).clicked() {
                         self.tab = tab;
                     }
                 }
@@ -263,6 +277,7 @@ impl eframe::App for App {
                 Tab::Dashboard => self.dashboard(ui, p, lang),
                 Tab::Loot => self.loot_tab(ui, p, lang),
                 Tab::Trade => self.trade_tab(ui, p, lang),
+                Tab::Prices => self.prices_tab(ui, p, lang),
                 Tab::Pvp => self.pvp_tab(ui, p, lang),
                 Tab::Gathering => self.gathering(ui, p, lang),
                 Tab::Pve => self.pve(ui, p, lang),

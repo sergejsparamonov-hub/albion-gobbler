@@ -281,17 +281,19 @@ impl App {
         let tr = self.tr();
         let last = tr.last_packet();
         let (a, b) = crate::db::day_bounds(day);
-        tr.db()
-            .day_session_spans(day)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(start, end)| {
-                // the running session counts up to now while packets still arrive, else up to the last packet
-                let end = end.unwrap_or(if now - last < 120 { now } else { last.max(start) });
-                end.min(b) - start.max(a)
-            })
-            .filter(|s| *s > 0)
-            .sum()
+        // overlapping sessions (old ones that were never closed) are merged so time is never counted twice
+        let mut total = 0;
+        let mut covered_to = a;
+        for (start, end) in tr.db().day_session_spans(day).unwrap_or_default() {
+            // the running session counts up to now while packets still arrive, else up to the last packet
+            let end = end.unwrap_or(if now - last < 120 { now } else { last.max(start) }).min(b);
+            let start = start.max(a).max(covered_to);
+            if end > start {
+                total += end - start;
+                covered_to = end;
+            }
+        }
+        total
     }
 
     pub(super) fn dashboard(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {

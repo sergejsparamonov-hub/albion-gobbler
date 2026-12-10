@@ -9,7 +9,6 @@ fn item_name(lang: Lang, unique: &str) -> String {
 
 impl App {
     pub(super) fn trade_tab(&mut self, ui: &mut egui::Ui, p: Palette, lang: Lang) {
-        self.market_section(ui, p, lang);
         let today = Local::now().date_naive();
         let (rows, days) = {
             let tr = self.tr();

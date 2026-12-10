@@ -110,6 +110,8 @@ pub struct Quote {
     pub sell_age: Option<i64>,
     pub buy_max: i64,
     pub buy_age: Option<i64>,
+    /// True when the price comes from the game's own market table (seen by this program), not the Data Project.
+    pub game: bool,
 }
 
 /// Seconds between an API timestamp ("2026-12-07T20:11:00", UTC) and `now`; None for "never seen".
@@ -125,7 +127,7 @@ pub fn parse_quotes(json: &str, now: i64) -> Result<Vec<Quote>, String> {
     let mut by_city: std::collections::BTreeMap<String, Quote> = std::collections::BTreeMap::new();
     for o in arr {
         let Some(city) = o["city"].as_str() else { continue };
-        let q = by_city.entry(city.to_string()).or_insert_with(|| Quote { city: city.to_string(), sell_min: 0, sell_age: None, buy_max: 0, buy_age: None });
+        let q = by_city.entry(city.to_string()).or_insert_with(|| Quote { city: city.to_string(), sell_min: 0, sell_age: None, buy_max: 0, buy_age: None, game: false });
         let sell = o["sell_price_min"].as_i64().unwrap_or(0);
         if sell > 0 && (q.sell_min == 0 || sell < q.sell_min) {
             q.sell_min = sell;
@@ -159,6 +161,24 @@ pub fn fetch_item(host: &str, unique: &str, quality: u8, now: i64) -> Result<Vec
         }
     }
     Err(last)
+}
+
+/// Downloads the icon of an item (public render service) into `path`. Blocking: call from a worker thread.
+pub fn download_icon(unique: &str, path: &std::path::Path) -> Result<(), String> {
+    let tmp = path.with_extension("part");
+    let url = format!("https://render.albiononline.com/v1/item/{unique}.png?size=64");
+    let out = Command::new("curl.exe")
+        .args(["-s", "-f", "-m", "20", "-o"])
+        .arg(&tmp)
+        .arg(&url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("curl.exe: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("icon {unique}: curl code {}", out.status.code().unwrap_or(-1)));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

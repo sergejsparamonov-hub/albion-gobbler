@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod logs;
+pub use logs::MarketScan;
 
 pub struct SessionRow {
     pub character: String,
@@ -573,7 +574,10 @@ impl Db {
     /// Login sessions that overlap a day: (start, end); the running session has no end.
     pub fn day_session_spans(&self, day: NaiveDate) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
         let (a, b) = day_range(day);
-        let mut st = self.conn.prepare(&format!("SELECT StartTs,EndTs FROM Session WHERE StartTs<?2 AND (EndTs IS NULL OR EndTs>?1){}", self.vc("Character")))?;
+        // a session that was never closed (program or game ended abruptly) ends where the next session starts
+        let mut st = self.conn.prepare(&format!(
+            "SELECT StartTs, E FROM (SELECT StartTs, Character, COALESCE(EndTs,(SELECT MIN(s2.StartTs) FROM Session s2 WHERE s2.StartTs>Session.StartTs)) AS E FROM Session) \
+             WHERE StartTs<?2 AND (E IS NULL OR E>?1){} ORDER BY StartTs", self.vc("Character")))?;
         let rows = st.query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect()
     }

@@ -10,6 +10,7 @@ use crate::resources;
 use std::collections::{HashMap, HashSet};
 
 mod logs;
+pub mod market;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Event / operation codes of the current Albion client (from StatisticsAnalysisTool's enums).
@@ -78,6 +79,8 @@ pub struct Tracker {
     /// After market sale mails were taken without opening: (until when, mails not yet matched to a silver gain).
     mail_take: Option<(i64, usize)>,
     take_seq: i64,
+    /// The first market message was written to the log (to check its format).
+    market_logged: bool,
     /// Character of the last login (stored), used as a guess when the program starts inside a running game.
     last_character: Option<String>,
     /// The guessed name in use and when it started, until the game's Join confirms or corrects it.
@@ -101,7 +104,7 @@ impl Tracker {
         // the program may be started while the game is already running: assume the zone of the last run until the game says otherwise
         let zone = db.get_kv("zone");
         let last_character = db.get_kv("character").filter(|c| !c.is_empty() && c != UNKNOWN);
-        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), mail_opened: HashSet::new(), mail_take: None, take_seq: 0, last_character, provisional: None, session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
+        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), mail_opened: HashSet::new(), mail_take: None, take_seq: 0, market_logged: false, last_character, provisional: None, session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
     }
 
     pub fn db(&self) -> &Db {
@@ -130,6 +133,9 @@ impl Tracker {
     /// Dispatches a decoded Photon message.
     pub fn handle(&mut self, now: i64, msg: &Message) {
         self.discover(msg);
+        if let Message::Response { params, .. } = msg {
+            self.try_market_scan(now, params);
+        }
         match msg {
             Message::Event { code, params } if *code == EVENT_UPDATE_MONEY => {
                 if let Some(s) = silver(params, 1) {
