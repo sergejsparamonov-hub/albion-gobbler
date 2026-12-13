@@ -61,7 +61,7 @@ impl Tracker {
         self.take_seq += 1;
         // negative ids never clash with real mail ids
         let id = -(now * 1000 + self.take_seq % 1000);
-        match self.db.add_trade(id, now, "received", "", left as i64, gained) {
+        match self.db.add_trade(id, now, "received", "", left as i64, gained, None) {
             Ok(_) => log::info(format!("Trade (silver from {left} unopened sale mail(s)): {gained}")),
             Err(e) => log::error(format!("Trade save failed: {e}")),
         }
@@ -103,7 +103,7 @@ impl Tracker {
         }
         self.mail_opened.insert(id);
         let ts = info.map(|i| mail_time(i.1, now)).unwrap_or(now);
-        match self.db.add_trade(id, ts, kind, f[1].trim(), qty, total) {
+        match self.db.add_trade(id, ts, kind, f[1].trim(), qty, total, self.premium.map(|p| if p { 4 } else { 8 })) {
             Ok(true) => log::info(format!("Trade ({kind}): {qty} x {} for {total}", f[1].trim())),
             Ok(false) => {}
             Err(e) => log::error(format!("Trade save failed: {e}")),

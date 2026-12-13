@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod logs;
-pub use logs::MarketScan;
+pub use logs::{MarketScan, TradeRow};
 
 pub struct SessionRow {
     pub character: String,
@@ -191,6 +191,10 @@ impl Db {
                 &format!("UPDATE {table} SET Character=COALESCE((SELECT s.Character FROM Session s WHERE s.StartTs<={table}.{ts} ORDER BY s.StartTs DESC LIMIT 1),'') WHERE Character=''"),
                 [],
             )?;
+        }
+        // market tax percent fixed for a sale when it is known (NULL = premium not detected yet)
+        if !self.conn.prepare("SELECT 1 FROM pragma_table_info('Trade') WHERE name='Tax'")?.exists([])? {
+            self.conn.execute("ALTER TABLE Trade ADD COLUMN Tax INTEGER", [])?;
         }
         Ok(())
     }

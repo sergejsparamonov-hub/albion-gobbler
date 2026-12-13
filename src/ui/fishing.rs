@@ -8,7 +8,10 @@ use crate::items;
 impl App {
     /// Small always-on-top window in the corner of the screen, shown while the Fishing tab is open.
     pub(super) fn fish_overlay_window(&mut self, ctx: &egui::Context, lang: Lang) {
+        #[allow(deprecated)]
+        let placed_key = egui::Id::new("fish_overlay_placed");
         if self.tab != Tab::Fishing || !self.fish_overlay {
+            ctx.data_mut(|d| d.insert_temp(placed_key, false));
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -36,7 +39,8 @@ impl App {
         let p = self.pal;
         let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).max(0.5);
         let screen_w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN) } as f32;
-        let (w, h) = (330.0, 215.0);
+        // the height follows the number of rows so nothing is cut off and there is no empty space
+        let (w, h) = (330.0, 74.0 + 26.0 * rows.len().max(1) as f32);
         let builder = egui::ViewportBuilder::default()
             .with_title("Albion Gobbler - fishing")
             .with_inner_size([w, h])
@@ -44,17 +48,34 @@ impl App {
             .with_always_on_top()
             .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_taskbar(false);
         let mut close = false;
+        let needed = std::cell::Cell::new(0.0f32);
+        let placed = ctx.data(|d| d.get_temp::<bool>(placed_key)).unwrap_or(false);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("fish_overlay"), builder, |ui, _| {
             if ui.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
-            let bg = Color32::from_rgb(p.bg.r(), p.bg.g(), p.bg.b());
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, p.accent)).inner_margin(Margin::same(10))).show(ui, |ui| {
-                // drag the window by pressing anywhere on it
-                if ui.input(|i| i.pointer.primary_pressed()) {
+            // once after it appears: put the whole window inside the monitor (top right), whatever the scaling is
+            if !placed
+                && let Some(mon) = ui.input(|i| i.viewport().monitor_size) {
+                    let size = ui.input(|i| i.viewport().inner_rect).map(|r| r.size()).unwrap_or(vec2(w, h));
+                    ui.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2((mon.x - size.x - 40.0).max(0.0), 40.0)));
+                    ui.ctx().data_mut(|d| d.insert_temp(placed_key, true));
+                }
+            // a little see-through, with rounded corners
+            let bg = Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 215);
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, p.accent)).corner_radius(14).inner_margin(Margin::same(12))).show(ui, |ui| {
+                // drag the window by pressing anywhere on it (except the close button)
+                let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
+                let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
+                if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                // close button in the top right corner: hides the window and switches the tab's checkbox off
+                if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
+                    close = true;
                 }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t(lang, K::FishCaught)).color(p.weak));
@@ -75,7 +96,12 @@ impl App {
                         ui.end_row();
                     }
                 });
+                needed.set(ui.min_rect().height());
             });
+            // fit the window to what is shown (text size and scaling change the needed height): content + margin and border
+            if (needed.get() - ui.ctx().input(|i| i.viewport().inner_rect).map(|r| r.height()).unwrap_or(0.0)).abs() > 2.0 && needed.get() > 40.0 {
+                ui.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, needed.get() + 28.0)));
+            }
         });
         if close {
             self.fish_overlay = false;

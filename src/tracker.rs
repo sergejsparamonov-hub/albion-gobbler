@@ -78,6 +78,8 @@ pub struct Tracker {
     mail_opened: HashSet<i64>,
     /// After market sale mails were taken without opening: (until when, mails not yet matched to a silver gain).
     mail_take: Option<(i64, usize)>,
+    /// Premium status read from the fame events (None until one is seen).
+    pub premium: Option<bool>,
     take_seq: i64,
     /// The first market message was written to the log (to check its format).
     market_logged: bool,
@@ -104,7 +106,7 @@ impl Tracker {
         // the program may be started while the game is already running: assume the zone of the last run until the game says otherwise
         let zone = db.get_kv("zone");
         let last_character = db.get_kv("character").filter(|c| !c.is_empty() && c != UNKNOWN);
-        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), mail_opened: HashSet::new(), mail_take: None, take_seq: 0, market_logged: false, last_character, provisional: None, session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
+        Self { db, pve, fish: Fishing::default(), zone, seen_codes: HashSet::new(), mail_info: HashMap::new(), mail_opened: HashSet::new(), mail_take: None, premium: None, take_seq: 0, market_logged: false, last_character, provisional: None, session: None, character: None, balance: None, last_packet: i64::MIN / 2, user_object_id: None, seen_loot: HashSet::new(), first_seen: [false; 2] }
     }
 
     pub fn db(&self) -> &Db {
@@ -226,6 +228,12 @@ impl Tracker {
     fn on_fame(&mut self, now: i64, params: &Params) {
         let fix = |k: u8| params.get(&k).and_then(|v| v.as_i64()).unwrap_or(0) as f64 / 10_000.0;
         let premium = matches!(params.get(&5), Some(crate::photon::Value::Bool(true)));
+        if let Some(crate::photon::Value::Bool(b)) = params.get(&5)
+            && self.premium != Some(*b) {
+                self.premium = Some(*b);
+                let _ = self.db.fix_trade_tax(if *b { 4 } else { 8 });
+                log::info(format!("Premium account detected from fame: {}", if *b { "yes (market tax 4 %)" } else { "no (market tax 8 %)" }));
+            }
         let base = fix(2);
         let gained = if premium { base * 1.5 } else { base } + fix(10);
         if gained > 0.0 {
@@ -641,6 +649,28 @@ mod tests {
         assert_eq!(t.zone.as_deref(), Some("3004"));
         t.handle(now + 1, &Message::Response { code: OP_CHANGE_CLUSTER, params: [(0u8, Str("3206".into()))].into_iter().collect() });
         assert_eq!(t.zone.as_deref(), Some("3206"));
+    }
+
+    #[test]
+    fn sales_keep_the_tax_they_had() {
+        use crate::photon::Value::*;
+        let mut t = tracker();
+        let now = chrono::Local::now().timestamp();
+        let day = chrono::Local::now().date_naive();
+        let sell = |t: &mut Tracker, id: i64| {
+            t.handle(now, &Message::Response { code: OP_GET_MAIL_INFOS, params: [(3u8, Ints(vec![id])), (11, Strs(vec!["MARKETPLACE_SELLORDER_FINISHED_SUMMARY".into()])), (12, Ints(vec![now]))].into_iter().collect() });
+            t.handle(now, &Message::Response { code: OP_READ_MAIL, params: [(0u8, Int(id)), (1, Str("1|T4_BAG|1000000|1000000".into()))].into_iter().collect() });
+        };
+        let fame = |t: &mut Tracker, premium: bool| t.handle(now, &msg_event(EVENT_UPDATE_FAME, vec![(2, Int(400_000)), (5, Bool(premium))]));
+        sell(&mut t, 1); // premium not known yet
+        assert_eq!(t.db().day_trades(day).unwrap()[0].tax, None);
+        fame(&mut t, true); // detected: the earlier sale gets 4 %
+        sell(&mut t, 2);
+        fame(&mut t, false); // premium ran out: old sales stay at 4 %, new ones get 8 %
+        sell(&mut t, 3);
+        let mut taxes: Vec<Option<i64>> = t.db().day_trades(day).unwrap().iter().map(|r| r.tax).collect();
+        taxes.sort();
+        assert_eq!(taxes, vec![Some(4), Some(4), Some(8)]);
     }
 
     #[test]

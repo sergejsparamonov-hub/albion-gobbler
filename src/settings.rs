@@ -216,7 +216,7 @@ impl Settings {
                 "alert_enabled" => s.alert_enabled = parse_bool(v).unwrap_or(s.alert_enabled),
                 "alert_threshold" => s.alert_threshold = v.replace([' ', '_'], "").parse().unwrap_or(s.alert_threshold),
                 "alert_sound" => s.alert_sound = parse_bool(v).unwrap_or(s.alert_sound),
-                "trade_tax" => s.trade_tax = v.parse::<i64>().map(|x| x.clamp(0, 50)).unwrap_or(s.trade_tax),
+                "trade_tax" => s.trade_tax = if v.trim() == "8" { 8 } else { 4 },
                 "width" => s.win_w = v.parse().unwrap_or(s.win_w),
                 "height" => s.win_h = v.parse().unwrap_or(s.win_h),
                 "x" => px = v.parse().ok(),
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn ini_roundtrip() {
-        let s = Settings { lang: Lang::Lv, theme: ThemeMode::Light, accent: Accent::Violet, zoom: 1.2, opacity: 0.7, export_format: ExportFormat::Xml, log_h: 120.0, sessions_h: 200.0, changes_h: 300.0, always_on_top: true, minimize_to_tray: false, start_with_windows: true, alert_enabled: false, alert_threshold: 2_500_000, alert_sound: false, trade_tax: 8, win_w: 700.0, win_h: 800.0, win_pos: Some((120.0, 80.0)), gather_res: 3, gather_tier: 6, gather_ench: 2, game_path: r"C:\Users\Bob Smith\AppData\Local\AlbionOnline\launcher\AlbionLauncher.exe".into(), auto_gather: false };
+        let s = Settings { lang: Lang::Lv, theme: ThemeMode::Light, accent: Accent::Violet, zoom: 1.2, opacity: 0.7, export_format: ExportFormat::Xml, log_h: 120.0, sessions_h: 200.0, changes_h: 300.0, always_on_top: true, minimize_to_tray: false, start_with_windows: true, alert_enabled: false, alert_threshold: 2_500_000, alert_sound: false, trade_tax: 4, win_w: 700.0, win_h: 800.0, win_pos: Some((120.0, 80.0)), gather_res: 3, gather_tier: 6, gather_ench: 2, game_path: r"C:\Users\Bob Smith\AppData\Local\AlbionOnline\launcher\AlbionLauncher.exe".into(), auto_gather: false };
         assert_eq!(Settings::from_ini(&s.to_ini()), s);
     }
 

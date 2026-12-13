@@ -59,11 +59,6 @@ fn fmt(v: i64) -> String {
     if v < 0 { format!("-{out}") } else { format!("+{out}") }
 }
 
-/// Short warning sound (wrong way on the route).
-pub fn warn_beep() {
-    unsafe { MessageBeep(0x30) };
-}
-
 /// Called by the tracker for every silver change. Cheap no-op unless it is large enough.
 pub fn large_change(delta: i64, balance: i64) {
     if !ALERT_ENABLED.load(Relaxed) || delta.abs() < ALERT_THRESHOLD.load(Relaxed) {

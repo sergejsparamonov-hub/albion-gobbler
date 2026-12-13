@@ -11,6 +11,8 @@ pub struct TradeRow {
     pub qty: i64,
     /// Total silver of the trade (before taxes).
     pub total: i64,
+    /// Market tax percent fixed for this sale (None until the premium status is known).
+    pub tax: Option<i64>,
 }
 
 /// What the game's market table showed for one item in one city (silver, unix seconds; 0 = not seen).
@@ -142,28 +144,34 @@ impl Db {
     // ---------- trades ----------
 
     /// Returns true when the mail was new.
-    pub fn add_trade(&self, mail_id: i64, ts: i64, kind: &str, item: &str, qty: i64, total: i64) -> rusqlite::Result<bool> {
-        let n = self.conn.execute("INSERT OR IGNORE INTO Trade(MailId,Ts,Kind,Item,Quantity,Total,Character) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![mail_id, ts, kind, item, qty, total, self.who()])?;
+    pub fn add_trade(&self, mail_id: i64, ts: i64, kind: &str, item: &str, qty: i64, total: i64, tax: Option<i64>) -> rusqlite::Result<bool> {
+        let n = self.conn.execute("INSERT OR IGNORE INTO Trade(MailId,Ts,Kind,Item,Quantity,Total,Character,Tax) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![mail_id, ts, kind, item, qty, total, self.who(), tax])?;
         Ok(n > 0)
+    }
+
+    /// Premium status became known: sales saved before that (no tax yet) get this tax and keep it from now on.
+    pub fn fix_trade_tax(&self, tax: i64) -> rusqlite::Result<usize> {
+        self.conn.execute("UPDATE Trade SET Tax=?1 WHERE Tax IS NULL AND Kind='sold'", params![tax])
     }
 
     pub fn day_trades(&self, day: NaiveDate) -> rusqlite::Result<Vec<TradeRow>> {
         let (a, b) = day_range(day);
-        let mut st = self.conn.prepare(&format!("SELECT Ts,Kind,Item,Quantity,Total FROM Trade WHERE Ts>=?1 AND Ts<?2{} ORDER BY Ts DESC", self.vc("Character")))?;
-        let rows = st.query_map(params![a, b], |r| Ok(TradeRow { ts: r.get(0)?, kind: r.get(1)?, item: r.get(2)?, qty: r.get(3)?, total: r.get(4)? }))?;
+        let mut st = self.conn.prepare(&format!("SELECT Ts,Kind,Item,Quantity,Total,Tax FROM Trade WHERE Ts>=?1 AND Ts<?2{} ORDER BY Ts DESC", self.vc("Character")))?;
+        let rows = st.query_map(params![a, b], |r| Ok(TradeRow { ts: r.get(0)?, kind: r.get(1)?, item: r.get(2)?, qty: r.get(3)?, total: r.get(4)?, tax: r.get(5)? }))?;
         rows.collect()
     }
 
-    /// Per day: (day, sales before tax, silver from sales with unknown items (already after tax), purchases).
-    pub fn trade_days(&self, limit: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64, i64)>> {
+    /// Per day: (day, sales after tax, silver from sales with unknown items (already after tax), purchases).
+    /// Each sale uses the tax saved with it; `default_tax` is for sales whose tax is not known yet.
+    pub fn trade_days(&self, limit: i64, default_tax: i64) -> rusqlite::Result<Vec<(NaiveDate, i64, i64, i64)>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT date(Ts,'unixepoch','localtime') AS D,
-                    COALESCE(SUM(CASE WHEN Kind='sold' THEN Total END),0),
+                    COALESCE(SUM(CASE WHEN Kind='sold' THEN Total*(100-COALESCE(Tax,?2))/100 END),0),
                     COALESCE(SUM(CASE WHEN Kind='received' THEN Total END),0),
                     COALESCE(SUM(CASE WHEN Kind='bought' THEN Total END),0)
              FROM Trade WHERE 1=1{} GROUP BY D ORDER BY D DESC LIMIT ?1", self.vc("Character")
         ))?;
-        let rows = st.query_map(params![limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
+        let rows = st.query_map(params![limit, default_tax], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
         Ok(rows.flatten().filter_map(|(d, s, r, b)| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok().map(|d| (d, s, r, b))).collect())
     }
 

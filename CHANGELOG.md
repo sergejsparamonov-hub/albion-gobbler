@@ -1,5 +1,17 @@
 # Changes log
 
+## 1.4.0 - 2026-12-13
+A route planner rebuilt on the game's own world map, Trade amounts that match what the game pays you, and better small route and fishing windows.
+- Route planner rebuilt on the game's own world map: `zones.tsv` is now generated from the game's `world.bin` by `tools/gen-zones.ps1` (every zone is blue, yellow, red or black, with its exits and their map sides). The shortest route is the one with the fewest zone changes; with "Only yellow and blue locations" ticked it never enters red or black zones. A wrong turn is no longer reported with a red window and a beep: the route is silently recalculated, like in a navigator.
+- Route planner: the three route choices were replaced by one box, "Only yellow and blue locations", checked by default. When it is unchecked the fastest route through any zone is used.
+- Trade: the market tax box is gone. Your premium account is read from the game: 4 % tax with premium, 8 % without (8 % is used until the game tells). Sales show what the game paid you: the mail price minus the tax, rounded down (for example 84 968 - 3 399 = 81 569). Every sale keeps the tax it had when it was saved, so a later premium change does not touch old sales; sales saved before the status was known are recalculated once it is.
+- Prices: profit uses the same tax (4 % with premium, 8 % without).
+- Route window: it opens fully inside the screen (top right) instead of being cut off at the edge, is larger and a little transparent with rounded corners (nothing is cut off any more), and the name of the next zone is big and coloured by its danger. It has a close button (the box on the Routes tab is switched off, tick it again to show the window). The box is on by default and switches itself off when the game closes; tick it again to bring the window back.
+- The small Fishing window got the same changes: it opens fully inside the screen, is a little transparent with rounded corners, has a close button, its size follows the content, and its box is on by default and switches off when the game closes.
+- The Changes log window has tabs by major version (v 1.x, v 0.x); the newest is shown first.
+- The small route and fishing windows fit their height to what they show, so the next zone is never cut off.
+- Fixed: the exit from Fort Sterling to Mawar Gorge shows SE like the game (it showed SW).
+
 ## 1.3.0 - 2026-12-10
 A new Prices tab with the market tree and item icons, locked tabs when the game is not running, and fixes for session time and route exits.
 - New Prices tab: a market tree like the game's, item icons (cached on your PC), search, tier, enchantment and quality filters. Prices are read from the game's market window when you open it; the online Data Project is the fallback, with a badge showing the source. Internal test items without a name are hidden. The market compare was removed from Trade, which keeps the sales counter.

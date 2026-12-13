@@ -142,8 +142,30 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
+                // tabs by major version: v 1.x shows all 1.* entries, v 0.x all 0.* entries (newest first)
+                let major_of = |h: &str| h.split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse::<u32>().ok());
+                let mut majors: Vec<u32> = TEXT.lines().filter_map(|l| l.strip_prefix("## ").and_then(major_of)).collect();
+                majors.sort_unstable_by(|a, b| b.cmp(a));
+                majors.dedup();
+                #[allow(deprecated)]
+                let key = egui::Id::new("changes_major");
+                let mut sel: u32 = ui.data(|d| d.get_temp(key)).filter(|m| majors.contains(m)).or(majors.first().copied()).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    for m in &majors {
+                        ui.selectable_value(&mut sel, *m, format!("v {m}.x"));
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(key, sel));
+                ui.add_space(4.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let mut cur: Option<u32> = None;
                     for line in TEXT.lines() {
+                        if let Some(h) = line.strip_prefix("## ") {
+                            cur = major_of(h);
+                        }
+                        if cur.is_some() && cur != Some(sel) {
+                            continue;
+                        }
                         if let Some(h) = line.strip_prefix("# ") {
                             ui.label(RichText::new(h).size(22.0).strong().color(p.accent));
                         } else if let Some(h) = line.strip_prefix("## ") {

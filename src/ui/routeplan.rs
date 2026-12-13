@@ -3,7 +3,7 @@
 
 use super::*;
 use super::dashboard::{hero, stat_tile, Icon, MINT, SKY, VIOLET};
-use crate::routes::{self, Danger, Mode};
+use crate::routes::{self, Danger};
 
 fn colour(d: Danger, p: &Palette) -> Color32 {
     match d {
@@ -44,20 +44,14 @@ fn describe(lang: Lang, stage: &[usize]) -> String {
 pub(super) struct Nav {
     from: usize,
     to: usize,
-    mode: u8,
+    safe: bool,
     path: Vec<usize>,
     /// Index in `path` of the zone we are in.
     step: usize,
-    /// Set when we entered a zone that is not on the route (the route was recalculated from there).
-    wrong: Option<usize>,
     last_zone: Option<String>,
     /// The planner zone we were in before the current one (the portal we came out of decides the new distances).
     came_from: Option<usize>,
     synced: bool,
-}
-
-fn mode_of(i: u8) -> Mode {
-    [Mode::Safest, Mode::Shortest, Mode::NoRedBlack][i.min(2) as usize]
 }
 
 /// Screen direction of a compass name as a vector (y grows downwards).
@@ -80,9 +74,9 @@ struct Hud {
     title: String,
     dir: String,
     next: String,
+    next_danger: Option<Danger>,
     then: String,
     arrived: bool,
-    wrong: Option<String>,
     /// Red or black zone that is the current zone or the next one: shown as a warning.
     risk: Option<String>,
     waiting: bool,
@@ -99,7 +93,7 @@ impl App {
         self.route_here
     }
 
-    /// Follows the game: advances along the route, or recalculates it when you went the wrong way.
+    /// Follows the game: advances along the route, or silently recalculates it when you went another way.
     fn nav_tick(&mut self) {
         let here_now = self.update_here();
         if self.route_follow && here_now.is_some() {
@@ -111,9 +105,9 @@ impl App {
         };
         let follow = self.route_follow && here_now.is_some();
         // when following, moving along (or off) the route is handled below and must not restart the navigation
-        let stale = self.nav.as_ref().map(|n| (!follow && n.from != a) || n.to != b || n.mode != self.route_mode).unwrap_or(true);
+        let stale = self.nav.as_ref().map(|n| (!follow && n.from != a) || n.to != b || n.safe != self.route_safe).unwrap_or(true);
         if stale {
-            self.nav = routes::find(a, b, mode_of(self.route_mode), None).map(|path| Nav { from: a, to: b, mode: self.route_mode, path, step: 0, wrong: None, last_zone: None, came_from: None, synced: false });
+            self.nav = routes::find(a, b, self.route_safe, None).map(|path| Nav { from: a, to: b, safe: self.route_safe, path, step: 0, last_zone: None, came_from: None, synced: false });
         }
         let zone = self.tr().zone.clone();
         let Some(nav) = self.nav.as_mut() else { return };
@@ -126,13 +120,9 @@ impl App {
         nav.came_from = came_from;
         if let Some(k) = nav.path.iter().position(|&i| i == cur) {
             nav.step = k;
-            nav.wrong = None;
-        } else if let Some(path) = routes::find(cur, nav.to, mode_of(nav.mode), came_from) {
-            if nav.synced {
-                nav.wrong = Some(cur);
-                crate::tray::warn_beep();
-                crate::log::info(format!("Route: wrong way, now in {}", routes::zones()[cur].name));
-            }
+        } else if let Some(path) = routes::find(cur, nav.to, nav.safe, came_from) {
+            // a wrong turn is not an error: like a navigator, the route is simply recalculated from where we are now
+            crate::log::info(format!("Route: recalculated from {}", routes::zones()[cur].name));
             nav.path = path;
             nav.step = 0;
         }
@@ -149,9 +139,9 @@ impl App {
             title: format!("{} \u{2192} {}", zs[nav.path[nav.step.min(last)]].name, zs[nav.to].name),
             dir: dir_at(nav.step),
             next: if arrived { String::new() } else { zs[nav.path[nav.step + 1]].name.to_string() },
+            next_danger: if arrived { None } else { Some(zs[nav.path[nav.step + 1]].danger) },
             then: if nav.step + 1 < last { format!("{} {}", t(lang, K::NavThen), dir_at(nav.step + 1)) } else { String::new() },
             arrived,
-            wrong: nav.wrong.map(|z| format!("{}  {} {}", t(lang, K::NavWrong), t(lang, K::NavNow), zs[z].name)),
             risk: [nav.step, nav.step + 1]
                 .into_iter()
                 .filter_map(|k| nav.path.get(k))
@@ -164,7 +154,10 @@ impl App {
 
     /// Small always-on-top window in the corner of the screen, shown while the RoutePlan tab is open.
     pub(super) fn route_overlay_window(&mut self, ctx: &egui::Context, lang: Lang) {
+        #[allow(deprecated)]
+        let placed_key = egui::Id::new("route_overlay_placed");
         if self.tab != Tab::RoutePlan || !self.route_overlay {
+            ctx.data_mut(|d| d.insert_temp(placed_key, false));
             return;
         }
         self.nav_tick();
@@ -173,7 +166,8 @@ impl App {
         let p = self.pal;
         let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).max(0.5);
         let screen_w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSCREEN) } as f32;
-        let (w, h) = (270.0, if hud.risk.is_some() { 170.0 } else { 150.0 });
+        // size follows the content so nothing is cut off and there is no empty space
+        let (w, h) = (300.0, 150.0 + if hud.risk.is_some() { 24.0 } else { 0.0 } + if hud.waiting { 18.0 } else { 0.0 });
         let builder = egui::ViewportBuilder::default()
             .with_title("Albion Gobbler - route")
             .with_inner_size([w, h])
@@ -181,26 +175,39 @@ impl App {
             .with_always_on_top()
             .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_taskbar(false);
         let mut close = false;
+        let needed = std::cell::Cell::new(0.0f32);
+        let placed = ctx.data(|d| d.get_temp::<bool>(placed_key)).unwrap_or(false);
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("route_overlay"), builder, |ui, _| {
             if ui.input(|i| i.viewport().close_requested()) {
                 close = true;
             }
-            let danger = hud.wrong.is_some();
-            let bg = if danger { Color32::from_rgb(0x7A, 0x14, 0x14) } else { Color32::from_rgb(p.bg.r(), p.bg.g(), p.bg.b()) };
-            let border = if danger { Color32::from_rgb(0xFF, 0x5A, 0x5A) } else { p.accent };
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, border)).inner_margin(Margin::same(10))).show(ui, |ui| {
+            // once after it appears: put the whole window inside the monitor (top right), whatever the scaling is
+            if !placed
+                && let Some(mon) = ui.input(|i| i.viewport().monitor_size) {
+                    let size = ui.input(|i| i.viewport().inner_rect).map(|r| r.size()).unwrap_or(vec2(w, h));
+                    ui.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2((mon.x - size.x - 40.0).max(0.0), 40.0)));
+                    ui.ctx().data_mut(|d| d.insert_temp(placed_key, true));
+                }
+            // a little see-through, with rounded corners
+            let bg = Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 215);
+            let border = p.accent;
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, border)).corner_radius(14).inner_margin(Margin::same(12))).show(ui, |ui| {
                 // drag the window by pressing anywhere on it
-                if ui.input(|i| i.pointer.primary_pressed()) {
+                let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
+                let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
+                if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                let txt = if danger { Color32::WHITE } else { p.text };
-                let weak = if danger { Color32::WHITE } else { p.weak };
-                ui.label(RichText::new(format!("{}   {}", hud.title, hud.step)).small().color(weak));
-                if let Some(w) = &hud.wrong {
-                    ui.label(RichText::new(w).strong().size(15.0).color(Color32::WHITE));
+                // close button in the top right corner: hides the window and switches the tab's checkbox off
+                if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
+                    close = true;
                 }
+                let txt = p.text;
+                let weak = p.weak;
+                ui.label(RichText::new(format!("{}   {}", hud.title, hud.step)).small().color(weak));
                 if hud.arrived {
                     ui.add_space(14.0);
                     ui.label(RichText::new(t(lang, K::NavArrived)).strong().size(28.0).color(p.good));
@@ -208,23 +215,31 @@ impl App {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                         let v = dir_vec(&hud.dir) * 24.0;
-                        ui.painter().arrow(rect.center() - v, v * 2.0, Stroke::new(6.0, if danger { Color32::WHITE } else { p.accent }));
+                        ui.painter().arrow(rect.center() - v, v * 2.0, Stroke::new(6.0, p.accent));
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&hud.dir).strong().size(40.0).color(txt));
-                            ui.label(RichText::new(format!("\u{2192} {}", hud.next)).strong().color(txt));
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new(&hud.dir).strong().size(38.0).color(txt));
+                            if !hud.then.is_empty() {
+                                ui.label(RichText::new(&hud.then).size(15.0).color(weak));
+                            }
                         });
                     });
-                    if !hud.then.is_empty() {
-                        ui.label(RichText::new(&hud.then).color(weak));
-                    }
+                    // where to go: big, coloured by the danger of that zone
+                    let next_col = hud.next_danger.map(|d| colour(d, &p)).unwrap_or(txt);
+                    ui.add(egui::Label::new(RichText::new(format!("\u{2192} {}", hud.next)).strong().size(26.0).color(next_col)).wrap());
                 }
                 if let Some(r) = &hud.risk {
-                    ui.label(RichText::new(r).strong().color(if danger { Color32::WHITE } else { p.bad }));
+                    ui.label(RichText::new(r).strong().color(p.bad));
                 }
                 if hud.waiting {
                     ui.label(RichText::new(t(lang, K::NavWaiting)).small().color(weak));
                 }
+                needed.set(ui.min_rect().height());
             });
+            // fit the window to what is shown (text size and scaling change the needed height): content + margin and border
+            if (needed.get() - ui.ctx().input(|i| i.viewport().inner_rect).map(|r| r.height()).unwrap_or(0.0)).abs() > 2.0 && needed.get() > 40.0 {
+                ui.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(w, needed.get() + 28.0)));
+            }
         });
         if close {
             self.route_overlay = false;
@@ -288,9 +303,7 @@ impl App {
             Self::zone_picker(ui, &p, lang, K::RouteTo, &mut self.route_to, &mut b[0]);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                for (m, k) in [(0u8, K::RouteSafest), (1, K::RouteShortest), (2, K::RouteAvoid)] {
-                    ui.selectable_value(&mut self.route_mode, m, t(lang, k));
-                }
+                ui.checkbox(&mut self.route_safe, t(lang, K::RouteAvoid));
                 if ui.button(t(lang, K::RouteSwap)).clicked() {
                     self.route_follow = false;
                     std::mem::swap(&mut self.route_from, &mut self.route_to);
@@ -317,8 +330,7 @@ impl App {
         let mut copy: Option<String> = None;
         card(ui, &p, |ui| {
             let (Some(a), Some(b)) = (self.route_from, self.route_to) else { return };
-            let mode = [Mode::Safest, Mode::Shortest, Mode::NoRedBlack][self.route_mode.min(2) as usize];
-            match routes::find(a, b, mode, None) {
+                        match routes::find(a, b, self.route_safe, None) {
                 None => {
                     ui.label(RichText::new(t(lang, K::RouteNone)).color(p.bad));
                 }

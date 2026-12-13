@@ -419,7 +419,7 @@ impl App {
         };
         let busy = self.market.busy.load(Ordering::SeqCst);
         let now = Local::now().timestamp();
-        let tax = self.settings.trade_tax;
+        let tax = self.tr().premium.map(|p| if p { 4 } else { 8 }).unwrap_or(8);
         let online: Vec<Quote> = self.market.shown.clone().filter(|s| s.0 == item && s.1 == self.market.quality).map(|s| s.3).unwrap_or_default();
         let scans = self.tr().db().market_scans(item, self.market.quality as i64 + 1);
         let quotes = merge_game(online, &scans, now);

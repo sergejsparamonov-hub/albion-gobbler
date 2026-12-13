@@ -21,7 +21,7 @@
 | **Gathering** | Resources you gather (hide, fiber, ore, wood, stone) are logged **automatically** with tier and enchant. You can also add entries by hand. Separate export. |
 | **PvE** | Press *Start*, name your run (dungeon, XP farm, Mists...), and everything you pick up is counted. Estimated loot value, "I got ganked" loss form, net result and result per hour. Finished runs are kept with frozen prices. |
 | **Fishing** | Every catch is recorded automatically (fish name, amount, price) plus fish that got away. Daily totals for the last 30 days. A small always-on-top window shows the latest catches while you fish. |
-| **RoutePlan** | Pick a destination and get the safest, the shortest or a no-red-zone route, written out zone by zone with exit directions (`Lymhurst -> (exit SW) -> Ferndell -> ...`). Routes use the real walking distance between portals. Like a navigator, the route starts from the zone you are in, follows you, and is recalculated after a wrong turn; red and black zones are flagged as not safe. A small corner window shows the next direction. It only guides you, **you** walk the character. |
+| **RoutePlan** | Pick a destination and get the shortest route (fewest zone changes) over the game's own world map, written out zone by zone with exit directions (`Lymhurst -> (exit SW) -> Ferndell -> ...`). With the box "Only yellow and blue locations" ticked (the default) the route never enters red or black zones; unticked, any zone may be used. Like a navigator, the route starts from the zone you are in, follows you, and is silently recalculated after a wrong turn. A small corner window shows the next direction. It only guides you, **you** walk the character. |
 | **Loot** | Everything you pick up, harvest or fish each day, valued with market prices. |
 | **Trade** | Market compare (pick an item, see where it is cheapest to buy and where it sells highest, with profit after tax) plus your own market sales (after market tax) and purchases, read from the market mails you open in the game. Sales taken without opening the mail are counted from the silver you receive. |
 | **PvP** | Your deaths (who killed you, guild, zone) and your kills; note what you lost. |
@@ -53,7 +53,7 @@ Albion Online sends its game data over UDP using the Photon protocol. Albion Gob
 
 - **Your data** lives in `%APPDATA%\SilverGobbler\` (`stats.db`, `settings.ini`, `albion-gobbler.log`, exports).
 - **Prices** come from the crowd-sourced [Albion Online Data Project](https://www.albion-online-data.com/) through the `curl.exe` that ships with Windows.
-- **Item names, zones and routes** are generated from the game's own data files (`items.tsv`, `zones.tsv`, `resources.txt`).
+- **Item names, zones and routes** are generated from the game's own data files (`items.tsv`, `zones.tsv`, `resources.txt`). `zones.tsv` is built from the game's `world.bin` by `tools/gen-zones.ps1`; run it again after a game update.
 
 Game patches can move event and item numbers. If something stops being recognized, the log (bottom panel, or the log file) lists the message types the game sent, which makes it quick to fix.
 
