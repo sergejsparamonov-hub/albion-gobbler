@@ -1,6 +1,6 @@
 [package]
 name = "albion-gobbler"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 
 [dependencies]
@@ -8,6 +8,7 @@ chrono = "0.4.45"
 eframe = { version = "0.38.0", features = ["glow"] }
 if-addrs = "0.15.0"
 serde_json = "1"
+sha2 = "0.10"
 png = "0.18"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rust_xlsxwriter = "0.105.0"

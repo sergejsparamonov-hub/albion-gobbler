@@ -242,6 +242,11 @@ pub enum K {
     ExportGathering,
     ResetWindow,
     AutostartFailed,
+    CheckUpdates,
+    UpdateChecking,
+    UpdateInstalling,
+    UpdateLatest,
+    UpdateFailed,
 }
 
 pub fn t(lang: Lang, k: K) -> &'static str {
@@ -347,6 +352,11 @@ pub fn t(lang: Lang, k: K) -> &'static str {
         K::GatherTotals => ["Totals today", "Итого за сегодня", "Šodienas kopsavilkums"],
         K::ExportGathering => ["Export gathering", "Экспорт сбора", "Eksportēt ievākto"],
         K::Help => ["Help", "Справка", "Palīdzība"],
+        K::CheckUpdates => ["Check for updates", "Проверить обновления", "Pārbaudīt atjauninājumus"],
+        K::UpdateChecking => ["Checking GitHub…", "Проверяю GitHub…", "Pārbauda GitHub…"],
+        K::UpdateInstalling => ["Downloading and installing version", "Скачиваю и устанавливаю версию", "Lejupielādē un instalē versiju"],
+        K::UpdateLatest => ["You have the latest version.", "У вас последняя версия.", "Jums ir jaunākā versija."],
+        K::UpdateFailed => ["The update did not work:", "Обновить не получилось:", "Atjaunināt neizdevās:"],
         K::ChangesLog => ["Changes log", "История изменений", "Izmaiņu žurnāls"],
         K::Close => ["Close", "Закрыть", "Aizvērt"],
         K::OpenFile => ["Open as file", "Открыть как файл", "Atvērt kā failu"],
@@ -371,7 +381,7 @@ pub fn t(lang: Lang, k: K) -> &'static str {
         K::Req4 => ["A normal graphics driver (OpenGL 2.0, or DirectX 12 / Vulkan). Any current PC has it; keep the display driver updated.", "Обычный графический драйвер (OpenGL 2.0 или DirectX 12 / Vulkan). Есть на любом современном ПК; держите драйвер видеокарты обновлённым.", "Parasts grafikas draiveris (OpenGL 2.0 vai DirectX 12 / Vulkan). Tas ir katrā mūsdienu datorā; uzturiet draiveri atjauninātu."],
         K::Req5 => ["Albion Online installed on this PC (only needed for the Launch button). The program only listens to network traffic and never changes game files.", "Albion Online установлен на этом ПК (нужен только для кнопки запуска). Программа лишь слушает сетевой трафик и не меняет файлы игры.", "Albion Online instalēts šajā datorā (vajadzīgs tikai palaišanas pogai). Programma tikai klausās tīkla datplūsmu un nemaina spēles failus."],
         K::Req6 => ["Best: start the program before you log in to the game. If you started it later, change map once so it learns your character.", "Лучше запускать программу до входа в игру. Если запустили позже, один раз смените карту, чтобы она узнала вашего персонажа.", "Labāk palaist programmu pirms pieteikšanās spēlē. Ja palaidāt vēlāk, vienreiz nomainiet karti, lai tā uzzina jūsu tēlu."],
-        K::Req7 => ["Antivirus or firewall may ask about network capture. Allow it. All data stays on this PC; the only internet use is looking up market prices (the \"Update prices\" button, and automatically for fish on the Fishing tab).", "Антивирус или брандмауэр могут спросить про захват сети. Разрешите. Все данные остаются на этом ПК; интернет используется только для цен рынка (кнопка «Обновить цены» и автоматически для рыбы на вкладке «Рыбалка»).", "Antivīruss vai ugunsmūris var jautāt par tīkla uztveršanu. Atļaujiet. Visi dati paliek šajā datorā; internets tiek izmantots tikai tirgus cenām (poga \"Atjaunināt cenas\" un automātiski zivīm cilnē Zveja)."],
+        K::Req7 => ["Antivirus or firewall may ask about network capture. Allow it. All data stays on this PC; the only internet use is looking up market prices (the \"Update prices\" button, and automatically for fish on the Fishing tab) and checking for updates (GitHub, only when you press the button).", "Антивирус или брандмауэр могут спросить про захват сети. Разрешите. Все данные остаются на этом ПК; интернет используется только для цен рынка (кнопка «Обновить цены» и автоматически для рыбы на вкладке «Рыбалка») и для проверки обновлений (GitHub, только по кнопке).", "Antivīruss vai ugunsmūris var jautāt par tīkla uztveršanu. Atļaujiet. Visi dati paliek šajā datorā; internets tiek izmantots tikai tirgus cenām (poga \"Atjaunināt cenas\" un automātiski zivīm cilnē Zveja) un atjauninājumu pārbaudei (GitHub, tikai pēc pogas nospiešanas)."],
         K::Pve => ["PvE", "PvE", "PvE"],
         K::PveIntro => ["Start a run before a dungeon, XP farm or the Mists. The program counts everything you pick up and estimates its value.", "Начните забег перед подземельем, фармом опыта или Туманами. Программа считает всё, что вы подбираете, и оценивает стоимость.", "Sāciet braucienu pirms pagrabiem, pieredzes fārmošanas vai Miglām. Programma uzskaita visu, ko paņemat, un novērtē vērtību."],
         K::RunName => ["Run name", "Название забега", "Brauciena nosaukums"],

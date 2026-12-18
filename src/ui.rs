@@ -88,6 +88,8 @@ pub struct App {
     gather_note: String,
     show_about: bool,
     show_changes: bool,
+    show_update: bool,
+    update: Arc<Mutex<crate::updater::State>>,
     about_tex: Option<egui::TextureHandle>,
     pve_name: String,
     route_from: Option<usize>,
@@ -151,7 +153,7 @@ impl App {
     pub fn new(tracker: Arc<Mutex<Tracker>>, capture: Arc<Capture>, settings: Settings, data_dir: PathBuf) -> Self {
         let tab_settings_path = data_dir.join("settings.ini");
         let pal = theme::palette(settings.theme, settings.accent, settings.opacity);
-        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_safe: true, route_overlay: true, game_was_up: false, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, market: Default::default(), icons: Default::default(), route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
+        Self { tracker, capture, zoom_edit: settings.zoom, settings, data_dir, tab_settings_path, tab: Tab::Today, pal, applied: None, note: None, dirty: false, applied_top: None, win_seen: (0, 0, 0, 0), win_changed: std::time::Instant::now(), gather_qty: 1, gather_note: String::new(), show_about: false, show_changes: false, show_update: false, update: Arc::new(Mutex::new(crate::updater::State::Idle)), about_tex: None, pve_name: String::new(), route_from: crate::routes::city_index("Martlock"), route_to: crate::routes::city_index("Thetford"), route_filter: [String::new(), String::new()], route_safe: true, route_overlay: true, game_was_up: false, route_follow: true, restore_path: String::new(), restore_confirm: false, view_char: ViewChar::Auto, market: Default::default(), icons: Default::default(), route_here: None, splash: None, splash_done: None, splash_tex: None, fish_overlay: true, fish_priced: Default::default(), nav: None, pve_selected: None, pve_loss_open: false, pve_loss_loot: 0, pve_loss_gear: 0, pve_loss_note: String::new(), price_job: Arc::new(Mutex::new(None)), price_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)), game_running: false, game_up: false, quitting: false, game_checked: None }
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
@@ -306,6 +308,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.about_window(&ctx, lang);
         self.changes_window(&ctx, lang);
+        self.update_window(&ctx, lang);
         self.route_overlay_window(&ctx, lang);
         self.fish_overlay_window(&ctx, lang);
 

@@ -195,46 +195,49 @@ impl App {
             let bg = Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 215);
             let border = p.accent;
             egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, border)).corner_radius(14).inner_margin(Margin::same(12))).show(ui, |ui| {
-                // drag the window by pressing anywhere on it
-                let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
-                let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
-                if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                // close button in the top right corner: hides the window and switches the tab's checkbox off
-                if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
-                    close = true;
-                }
-                let txt = p.text;
-                let weak = p.weak;
-                ui.label(RichText::new(format!("{}   {}", hud.title, hud.step)).small().color(weak));
-                if hud.arrived {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(t(lang, K::NavArrived)).strong().size(28.0).color(p.good));
-                } else {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-                        let v = dir_vec(&hud.dir) * 24.0;
-                        ui.painter().arrow(rect.center() - v, v * 2.0, Stroke::new(6.0, p.accent));
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(&hud.dir).strong().size(38.0).color(txt));
-                            if !hud.then.is_empty() {
-                                ui.label(RichText::new(&hud.then).size(15.0).color(weak));
-                            }
+                // the panel always fills the window, so the content is measured in its own block
+                let content = ui.vertical(|ui| {
+                    // drag the window by pressing anywhere on it
+                    let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
+                    let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
+                    if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    // close button in the top right corner: hides the window and switches the tab's checkbox off
+                    if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
+                        close = true;
+                    }
+                    let txt = p.text;
+                    let weak = p.weak;
+                    ui.label(RichText::new(format!("{}   {}", hud.title, hud.step)).small().color(weak));
+                    if hud.arrived {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(t(lang, K::NavArrived)).strong().size(28.0).color(p.good));
+                    } else {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                            let v = dir_vec(&hud.dir) * 24.0;
+                            ui.painter().arrow(rect.center() - v, v * 2.0, Stroke::new(6.0, p.accent));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(RichText::new(&hud.dir).strong().size(38.0).color(txt));
+                                if !hud.then.is_empty() {
+                                    ui.label(RichText::new(&hud.then).size(15.0).color(weak));
+                                }
+                            });
                         });
-                    });
-                    // where to go: big, coloured by the danger of that zone
-                    let next_col = hud.next_danger.map(|d| colour(d, &p)).unwrap_or(txt);
-                    ui.add(egui::Label::new(RichText::new(format!("\u{2192} {}", hud.next)).strong().size(26.0).color(next_col)).wrap());
-                }
-                if let Some(r) = &hud.risk {
-                    ui.label(RichText::new(r).strong().color(p.bad));
-                }
-                if hud.waiting {
-                    ui.label(RichText::new(t(lang, K::NavWaiting)).small().color(weak));
-                }
-                needed.set(ui.min_rect().height());
+                        // where to go: big, coloured by the danger of that zone
+                        let next_col = hud.next_danger.map(|d| colour(d, &p)).unwrap_or(txt);
+                        ui.add(egui::Label::new(RichText::new(format!("\u{2192} {}", hud.next)).strong().size(26.0).color(next_col)).wrap());
+                    }
+                    if let Some(r) = &hud.risk {
+                        ui.label(RichText::new(r).strong().color(p.bad));
+                    }
+                    if hud.waiting {
+                        ui.label(RichText::new(t(lang, K::NavWaiting)).small().color(weak));
+                    }
+                });
+                needed.set(content.response.rect.height());
             });
             // fit the window to what is shown (text size and scaling change the needed height): content + margin and border
             if (needed.get() - ui.ctx().input(|i| i.viewport().inner_rect).map(|r| r.height()).unwrap_or(0.0)).abs() > 2.0 && needed.get() > 40.0 {

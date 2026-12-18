@@ -79,6 +79,10 @@ impl App {
                 }
             });
             ui.menu_button(t(lang, K::Help), |ui| {
+                if ui.button(t(lang, K::CheckUpdates)).clicked() {
+                    self.check_updates();
+                    ui.close();
+                }
                 if ui.button(t(lang, K::ChangesLog)).clicked() {
                     self.show_changes = true;
                     ui.close();

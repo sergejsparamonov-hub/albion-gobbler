@@ -45,7 +45,7 @@ Requirements:
 - Windows 10 or 11, 64-bit.
 - Administrator rights.
 - Nothing else to install: no Npcap, no Visual C++ Redistributable, no .NET.
-- If your antivirus or firewall asks about network capture, allow it. Everything stays on your PC. The only internet use is looking up market prices (optional *Update prices* button, and automatically for fish).
+- If your antivirus or firewall asks about network capture, allow it. Everything stays on your PC. The only internet use is looking up market prices (optional *Update prices* button, and automatically for fish) and *Help > Check for updates* (GitHub, only when you press it).
 
 ## How it works
 

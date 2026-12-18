@@ -59,6 +59,7 @@ impl App {
             }
         let (p, tex) = (self.pal, self.about_tex.clone());
         let mut close = false;
+        let mut update = false;
         let builder = egui::ViewportBuilder::default()
             .with_title(format!("{} - Albion Gobbler", t(lang, K::About)))
             .with_inner_size([660.0, 760.0])
@@ -90,6 +91,10 @@ impl App {
                         ui.label(RichText::new(t(lang, K::AboutDesc)).color(p.weak));
                         ui.add_space(6.0);
                         ui.label(RichText::new(t(lang, K::Developer)).strong());
+                        ui.add_space(8.0);
+                        if ui.button(t(lang, K::CheckUpdates)).clicked() {
+                            update = true;
+                        }
                     });
                     ui.add_space(14.0);
                     card(ui, &p, |ui| {
@@ -106,8 +111,77 @@ impl App {
                 });
             });
         });
+        if update {
+            self.check_updates();
+        }
         if close {
             self.show_about = false;
+        }
+    }
+
+
+    pub(super) fn check_updates(&mut self) {
+        self.show_update = true;
+        crate::updater::start(self.update.clone());
+    }
+
+
+    pub(super) fn update_window(&mut self, ctx: &egui::Context, lang: Lang) {
+        use crate::updater::State;
+        let state = self.update.lock().unwrap().clone();
+        if state == State::Restart {
+            // the new version is already started and waits for this one to close
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if !self.show_update {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let p = self.pal;
+        let mut close = false;
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("{} - Albion Gobbler", t(lang, K::CheckUpdates)))
+            .with_inner_size([420.0, 180.0])
+            .with_resizable(false)
+            .with_always_on_top();
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("update"), builder, |ui, _| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+            let bg = Color32::from_rgb(p.bg.r(), p.bg.g(), p.bg.b());
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(Margin::same(20))).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(format!("{} {}", t(lang, K::Version), env!("CARGO_PKG_VERSION"))).color(p.weak));
+                    ui.add_space(12.0);
+                    match &state {
+                        State::Idle | State::Restart => {}
+                        State::Checking => {
+                            ui.spinner();
+                            ui.label(t(lang, K::UpdateChecking));
+                        }
+                        State::Installing(v) => {
+                            ui.spinner();
+                            ui.label(format!("{} {v}", t(lang, K::UpdateInstalling)));
+                        }
+                        State::UpToDate => {
+                            ui.label(RichText::new(t(lang, K::UpdateLatest)).size(16.0).color(p.good));
+                        }
+                        State::Failed(e) => {
+                            ui.label(RichText::new(t(lang, K::UpdateFailed)).color(p.bad));
+                            ui.add(egui::Label::new(RichText::new(e).small()).wrap());
+                        }
+                    }
+                    ui.add_space(12.0);
+                    if ui.button(t(lang, K::Close)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if close {
+            self.show_update = false; // a running download goes on and restarts the program when ready
         }
     }
 

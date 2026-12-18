@@ -18,6 +18,7 @@ mod theme;
 mod tracker;
 mod tray;
 mod ui;
+mod updater;
 
 use capture::Capture;
 use eframe::egui;
@@ -71,11 +72,27 @@ fn single_instance() -> bool {
     let name: Vec<u16> = "Local\\AlbionGobbler.SingleInstance".encode_utf16().chain(std::iter::once(0)).collect();
     // the handle is intentionally never closed: it lives as long as the process
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    !(h.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS)
+    let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    if taken && !h.is_null() {
+        // not ours: do not keep it alive, so that a later try can succeed
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+    }
+    !(h.is_null() || taken)
 }
 
 fn main() -> eframe::Result {
-    if !single_instance() {
+    let mut first = single_instance();
+    if std::env::args().any(|a| a == updater::AFTER_UPDATE) {
+        // started by the update: the old copy needs a moment to close
+        for _ in 0..100 {
+            if first {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            first = single_instance();
+        }
+    }
+    if !first {
         tray::show_main();
         return Ok(());
     }
@@ -90,6 +107,7 @@ fn main() -> eframe::Result {
     }
     log::init(&dir.join("albion-gobbler.log"));
     log::info(format!("Albion Gobbler {} started", env!("CARGO_PKG_VERSION")));
+    updater::clean_up();
     let db_path = dir.join("stats.db");
     let database = db::Db::open(&db_path)
         .or_else(|e| {

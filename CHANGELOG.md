@@ -1,5 +1,10 @@
 # Changes log
 
+## 1.5.0 - 2026-12-18
+An update button, and a fix for the small route and fishing windows.
+- New: Help > Check for updates (also a button in About). It looks at the latest release on GitHub; a newer version is downloaded, its checksum checked, installed, and the program restarts. Otherwise it says that you have the latest version.
+- Fixed: the small route window stretched over the whole screen height. The route and fishing windows now fit their content again.
+
 ## 1.4.0 - 2026-12-13
 A route planner rebuilt on the game's own world map, Trade amounts that match what the game pays you, and better small route and fishing windows.
 - Route planner rebuilt on the game's own world map: `zones.tsv` is now generated from the game's `world.bin` by `tools/gen-zones.ps1` (every zone is blue, yellow, red or black, with its exits and their map sides). The shortest route is the one with the fewest zone changes; with "Only yellow and blue locations" ticked it never enters red or black zones. A wrong turn is no longer reported with a red window and a beep: the route is silently recalculated, like in a navigator.

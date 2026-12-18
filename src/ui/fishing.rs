@@ -67,36 +67,39 @@ impl App {
             // a little see-through, with rounded corners
             let bg = Color32::from_rgba_unmultiplied(p.bg.r(), p.bg.g(), p.bg.b(), 215);
             egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).stroke(Stroke::new(2.0, p.accent)).corner_radius(14).inner_margin(Margin::same(12))).show(ui, |ui| {
-                // drag the window by pressing anywhere on it (except the close button)
-                let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
-                let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
-                if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                // close button in the top right corner: hides the window and switches the tab's checkbox off
-                if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
-                    close = true;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t(lang, K::FishCaught)).color(p.weak));
-                    ui.label(RichText::new(n(caught)).strong().size(30.0).color(p.good));
-                    ui.add_space(14.0);
-                    ui.label(RichText::new(t(lang, K::FishLost)).color(p.weak));
-                    ui.label(RichText::new(n(lost)).strong().size(30.0).color(p.bad));
-                });
-                ui.add_space(4.0);
-                if rows.is_empty() {
-                    ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
-                }
-                egui::Grid::new("fish_ov").num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
-                    for (time, what, price) in &rows {
-                        ui.label(RichText::new(time).small().color(p.weak));
-                        ui.label(RichText::new(what).color(p.text));
-                        ui.label(RichText::new(price).color(p.accent));
-                        ui.end_row();
+                // the panel always fills the window, so the content is measured in its own block
+                let content = ui.vertical(|ui| {
+                    // drag the window by pressing anywhere on it (except the close button)
+                    let close_rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 22.0, ui.max_rect().top() - 6.0), vec2(26.0, 26.0));
+                    let on_close = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pt| close_rect.contains(pt));
+                    if !on_close && ui.input(|i| i.pointer.primary_pressed()) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
+                    // close button in the top right corner: hides the window and switches the tab's checkbox off
+                    if ui.put(close_rect, egui::Button::new(RichText::new("\u{2715}").size(15.0).color(p.weak)).frame(false)).on_hover_text(t(lang, K::Close)).clicked() {
+                        close = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t(lang, K::FishCaught)).color(p.weak));
+                        ui.label(RichText::new(n(caught)).strong().size(30.0).color(p.good));
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(t(lang, K::FishLost)).color(p.weak));
+                        ui.label(RichText::new(n(lost)).strong().size(30.0).color(p.bad));
+                    });
+                    ui.add_space(4.0);
+                    if rows.is_empty() {
+                        ui.label(RichText::new(t(lang, K::NoData)).color(p.weak));
+                    }
+                    egui::Grid::new("fish_ov").num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
+                        for (time, what, price) in &rows {
+                            ui.label(RichText::new(time).small().color(p.weak));
+                            ui.label(RichText::new(what).color(p.text));
+                            ui.label(RichText::new(price).color(p.accent));
+                            ui.end_row();
+                        }
+                    });
                 });
-                needed.set(ui.min_rect().height());
+                needed.set(content.response.rect.height());
             });
             // fit the window to what is shown (text size and scaling change the needed height): content + margin and border
             if (needed.get() - ui.ctx().input(|i| i.viewport().inner_rect).map(|r| r.height()).unwrap_or(0.0)).abs() > 2.0 && needed.get() > 40.0 {
